@@ -9,6 +9,7 @@ import { headerView, type HeaderView } from "./headers"
 import { handleMessage } from "./messages"
 import { createStreamHub, onChangeOrResync, type StreamHub } from "./streamHub"
 import { routeWatchInput } from "./watchInput"
+import { normalizeStreamFields, projectedFields } from "./streamProjection"
 import { openHubStream, openSpecWatch, streamStarted, warnOwnStream, warnUnnarrowed, watchKey } from "./changeStreamWatch"
 import { createLiveQueries, DEFAULT_MAX_BUFFERED_BYTES, numberOption, type WatchSpec } from "./liveQuery"
 import { defaultFormatError, resolveRequestDb, watchTarget } from "./requestDb"
@@ -86,6 +87,27 @@ export type AttachMogobaseOptions = {
   // reopens (from a resume token) when the set of subscriber filters changes, so it suits
   // many writes to rows few subscribers watch more than a fast-changing subscriber set.
   serverSideWatchFilters?: boolean
+  /**
+   * Per model, the document fields its shared live-query stream carries — `{ app_records:
+   * ["organizationId", "tableId"] }`. A live query uses a change only to decide whether to
+   * re-run, so a model whose rows hold big values no watch filter reads (maps of cells, of sort
+   * keys) can have MongoDB send each change with just these `fullDocument` fields and mogobase's
+   * own (`_id`, `createdAt`, `updatedAt`, `deletedAt`), the event's routing fields (`_id`, the
+   * resume token; `operationType`, `documentKey`, `ns`, `clusterTime`) and the NAMES of the
+   * fields an update changed, which `ignoreFields` reads — never the updated values. A model not
+   * listed: unchanged. Works in both hub modes.
+   *
+   * A watch whose filter reads anything else (a `fullDocument` field not listed,
+   * `updateDescription.*`) is not refused: it watches the model's unprojected shared stream —
+   * a second stream for the model in each database, carrying whole documents — with a warning
+   * once per model and path. Sync streams are never projected; watches on a change stream of
+   * their own (a pipeline with other stages, $elemMatch, $expr, …) are not either. If a
+   * projected stream fails three times in a row before it starts, the same stream is opened with
+   * and without the projection side by side; only if the one with it fails while the one without
+   * starts is the projection given up — its watches move to the unprojected stream, with a
+   * warning.
+   */
+  streamFields?: Record<string, readonly string[]>
 }
 
 export function attachMogobaseWebSocket(server: HttpServer, path: string = "/ws", options: AttachMogobaseOptions = {}) {
@@ -95,6 +117,8 @@ export function attachMogobaseWebSocket(server: HttpServer, path: string = "/ws"
   const formatError = options.formatError ?? defaultFormatError
 
   const debounceMs = options.refetchDebounceMs ?? 100
+  // Checked once (normalizeStreamFields): what it cannot use is warned about and left out.
+  const streamFields = normalizeStreamFields(options.streamFields)
   // Checked (numberOption): NaN — an unset environment variable — turned backpressure off.
   const maxBufferedBytes = numberOption("maxBufferedBytes", options.maxBufferedBytes, DEFAULT_MAX_BUFFERED_BYTES, 0)
 
@@ -161,6 +185,9 @@ export function attachMogobaseWebSocket(server: HttpServer, path: string = "/ws"
       }
     }
     if (normalized.unnarrowed) warnUnnarrowed(dbName, model, normalized.unnarrowed, "live-query watch")
+    // The model's projected stream (streamFields) when the filter reads only what it keeps. Not in
+    // the key: it follows from the model and the filter, which are.
+    const fields = projectedFields(streamFields, dbName, model, normalized.matchFilter)
     return {
       key: watchKey({ kind: "hub", dbName, model, filter: normalized.matchFilter, ignoreFields }),
       kind: "hub",
@@ -168,6 +195,7 @@ export function attachMogobaseWebSocket(server: HttpServer, path: string = "/ws"
       dbName,
       filter: normalized.matchFilter,
       ignoreFields,
+      ...(fields ? { fields } : {}),
     }
   }
 
@@ -189,6 +217,7 @@ export function attachMogobaseWebSocket(server: HttpServer, path: string = "/ws"
         // subscriber a new slot with its failure count reset — so the backoff never built up.
         const unsubscribe = await hub.subscribe(spec.dbName, spec.model, spec.filter, onChangeOrResync(onEvent), {
           ignoreFields: spec.ignoreFields,
+          ...(spec.fields ? { fields: spec.fields } : {}),
         })
         return { close: unsubscribe }
       }

@@ -19,11 +19,19 @@
 // What the JS matcher cannot run ($expr, $where, $elemMatch, $text, …, or a pipeline stage
 // other than $match) never reaches the hub: routeWatchInput (watchInput.ts) sends it to a
 // change stream of its own, and subscribe() rejects it as a last guard.
+//
+// A subscriber may ask for a PROJECTED stream (subscribe's `fields`, from attachWs's
+// `streamFields`): its events carry the routing fields and the listed `fullDocument` fields
+// only (streamProjection.ts). Such subscribers get a slot of their own per (database, model,
+// fields) — never the unprojected slot's stream, which sync streams and every other subscriber
+// keep using unchanged.
 
 import type { Document } from "mongodb"
 import { matches, isSupportedFilter } from "@/runtime/filterMatcher"
 import type { MongoFilter } from "@/runtime/filterMatcher"
 import { changedPaths, onlyIgnoredPaths, toServerMatch } from "./watchInput"
+import { droppedPath, normalizeFieldList, streamProjection } from "./streamProjection"
+import { isClusterError } from "@/db/clusterError"
 import { filterKey, stableStringify } from "./stableStringify"
 import { backoffDelay, STABLE_LIFE_MS } from "./backoff"
 
@@ -31,7 +39,8 @@ export type StreamHubChangeType = "insert" | "update" | "replace" | "delete"
 
 /**
  * `doc` is the change's full document when the event carries one — null for a delete, and for
- * an update on a server-filtered stream none of whose subscribers filters on the document.
+ * an update on a server-filtered stream none of whose subscribers filters on the document. On a
+ * projected stream (subscribe's `fields`) it holds the listed fields only.
  * `"error"`: informational — the slot's stream has failed three times in a row; the hub keeps
  * reconnecting on its backoff, and every subscriber gets a `"resync"` once it is back. Nothing
  * needs undoing: surface it (a log, a metric, a "live updates delayed" hint) or ignore it.
@@ -54,14 +63,19 @@ export type HubStream = {
   on(event: "change", listener: (change: any) => void): unknown
   on(event: "error", listener: (err: Error) => void): unknown
   on(event: "close", listener: () => void): unknown
+  /** The driver's: the stream runs on the server (its first batch, empty or not, came back). */
+  on(event: "resumeTokenChanged", listener: () => void): unknown
   close(): Promise<void>
   /** The driver's latest resume token (ChangeStream#resumeToken); absent on a stream with no batch yet. */
   readonly resumeToken?: unknown
 }
 
-/** How a slot's stream is opened in server-filter mode. */
+/** How a slot's stream is opened in server-filter mode, and for a projected slot in either mode. */
 export type HubStreamSpec = {
-  /** `[]`, or one `$match` that is the OR of the slot's subscriber filters. */
+  /**
+   * `[]`, or one `$match` that is the OR of the slot's subscriber filters (server-filter mode);
+   * followed, on a projected slot, by its `$project` stage (streamProjection).
+   */
   pipeline: Document[]
   /** Look the full document up for updates (`fullDocument: "updateLookup"`). */
   fullDocument: boolean
@@ -72,7 +86,8 @@ export type HubStreamSpec = {
 export type StreamHubOptions = {
   /**
    * Open a slot's stream. Called without `spec` in the default mode (one unfiltered stream
-   * with `fullDocument: "updateLookup"`, matched in JS), with one in server-filter mode.
+   * with `fullDocument: "updateLookup"`, matched in JS), with one in server-filter mode and for
+   * a projected slot (whose spec's pipeline ends with the projection).
    */
   openStream: (dbName: string, model: string, spec?: HubStreamSpec) => Promise<HubStream>
   reconnectDelayMs?: number
@@ -91,11 +106,19 @@ export type StreamHubOptions = {
   serverSideFilters?: boolean
   /** Server-filter mode: how long subscriber changes coalesce before the stream reopens. */
   reopenDelayMs?: number
+  /** @internal Test hook: how long a projection probe waits for each stream to start (default 10 s). */
+  probeStartTimeoutMs?: number
 }
 
 export type StreamHubSubscribeOptions = {
   /** Skip update events that changed only these fields (see `touchesOnlyIgnored`). */
   ignoreFields?: readonly string[]
+  /**
+   * Subscribe on the (database, model)'s stream projected to these `fullDocument` fields
+   * (streamProjection) instead of its full one. The filter must read only what that projection
+   * keeps (droppedPath), or subscribe throws: projected, it would silently stop matching.
+   */
+  fields?: readonly string[]
 }
 
 export type StreamHub = {
@@ -112,6 +135,8 @@ export type StreamHub = {
 
 type Subscriber = {
   id: number
+  /** The slot it is in: a projected slot MongoDB refuses moves its subscribers (moveToUnprojected). */
+  slot: Slot
   filter: MongoFilter | undefined
   ignoreFields?: readonly string[]
   cb: SubscriberCallback
@@ -128,6 +153,8 @@ type Slot = {
   key: string
   dbName: string
   model: string
+  /** A projected slot: the `$project` stage its stream ends with, and its (model, fields) key. */
+  projection?: { stage: Document; key: string }
   stream: HubStream | null
   opening?: Promise<void>
   subs: Set<Subscriber>
@@ -160,15 +187,37 @@ type Slot = {
 
 let nextSubId = 1
 
-// One stream per (database, model). The database has to be in the key: with a
-// per-request resolver two sockets can be bound to different databases, and a
-// model-only key would hand the second one the first one's stream.
-const slotKey = (dbName: string, model: string) => `${dbName}::${model}`
+// One stream per (database, model) — and per projection: a projected slot is another slot. The
+// database has to be in the key: with a per-request resolver two sockets can be bound to
+// different databases, and a model-only key would hand the second one the first one's stream.
+// The field list after a NUL, which no collection name contains.
+const slotKey = (dbName: string, model: string, fields?: readonly string[]) =>
+  fields ? `${dbName}::${projectionKey(model, fields)}` : `${dbName}::${model}`
+// A projection, whatever the database: whether MongoDB takes its $project does not depend on it.
+const projectionKey = (model: string, fields: readonly string[]) => `${model}\u0000${JSON.stringify(fields)}`
 
 const LOGICAL = new Set(["$and", "$or", "$nor"])
 
 /** How many failures in a row before subscribers hear "error". Backoff: see ./backoff. */
 const FAILURES_BEFORE_ERROR = 3
+
+/** How many refusals in a row before the hub tests whether MongoDB refuses a projection (probeProjection). */
+const REFUSALS_BEFORE_FALLBACK = 3
+
+/** How long probeProjection waits for each of its two streams to start. */
+const PROBE_START_TIMEOUT_MS = 10_000
+
+// Codes MongoDB answers a change stream with that say nothing about its pipeline: interrupted,
+// a cursor killed or lost, a retry asked for, a read preference not met yet, stale routing or
+// database version, a plan killed, a time limit, a resume point gone. With the cluster's
+// (isClusterError), never taken for a refusal.
+const TRANSIENT_STREAM_CODES = new Set([11601, 43, 237, 234, 133, 63, 150, 13388, 249, 175, 50, 286])
+
+/** Whether `err` may be MongoDB refusing a stream's pipeline: an answer with a code, neither the cluster's nor a transient one. */
+function refusedPipeline(err: any): boolean {
+  if (typeof err?.code !== "number" || isClusterError(err) || TRANSIENT_STREAM_CODES.has(err.code)) return false
+  return !(typeof err.hasErrorLabel === "function" && err.hasErrorLabel("ResumableChangeStreamError"))
+}
 
 /** Whether a change-event filter reads the full document — and so needs it looked up for updates. */
 export function referencesFullDocument(filter: any): boolean {
@@ -211,7 +260,55 @@ function buildSpec(
 
 export function createStreamHub(opts: StreamHubOptions): StreamHub {
   const { openStream, reconnectDelayMs = 1000, serverSideFilters = false, reopenDelayMs = 50, whenReady } = opts
+  const probeStartTimeoutMs = opts.probeStartTimeoutMs ?? PROBE_START_TIMEOUT_MS
   const slots = new Map<string, Slot>()
+  /** Projections (projectionKey) MongoDB refuses (probeProjection): new subscribers go unprojected. */
+  const refusedProjections = new Set<string>()
+  /** Per projection, its streams' failures in a row before they started; deleted when one starts. Outlives a slot. */
+  const refusals = new Map<string, number>()
+  /** Projections being tested (probeProjection): one test at a time each. */
+  const probing = new Set<string>()
+  /** The streams probes have open, which a shutdown closes; and how many shutdowns there were. */
+  const probeStreams = new Set<HubStream>()
+  let shutdowns = 0
+  // A projected slot's stream (or its open) failed: counted once per stream or failed open. True
+  // when the projection is refused already — the slot then moves to the unprojected one now.
+  const noteFailure = (slot: Slot, err: unknown, started: boolean): boolean => {
+    if (!slot.projection) return false
+    const key = slot.projection.key
+    if (refusedProjections.has(key)) return true
+    if (started || !refusedPipeline(err)) return false
+    const n = (refusals.get(key) ?? 0) + 1
+    refusals.set(key, n)
+    if (n >= REFUSALS_BEFORE_FALLBACK && !probing.has(key)) {
+      probeProjection(slot, err).catch((probeErr) => console.warn("[mogobase/streamHub] projection probe failed:", probeErr))
+    }
+    return false
+  }
+
+  // The slot for `key`, made if there is none.
+  const slotFor = (key: string, dbName: string, model: string, fields?: readonly string[]): Slot => {
+    let slot = slots.get(key)
+    if (!slot) {
+      slot = {
+        key,
+        dbName,
+        model,
+        ...(fields ? { projection: { stage: streamProjection(fields), key: projectionKey(model, fields) } } : {}),
+        stream: null,
+        subs: new Set(),
+        reconnecting: false,
+        failures: 0,
+        reopenFailures: 0,
+        filters: new Map(),
+        everything: 0,
+        docReaders: 0,
+        pending: new Map(),
+      }
+      slots.set(key, slot)
+    }
+    return slot
+  }
 
   // ——— server-filter bookkeeping: O(1) per subscriber; true when the stream's spec may change.
   const addSub = (slot: Slot, sub: Subscriber): boolean => {
@@ -271,11 +368,18 @@ export function createStreamHub(opts: StreamHubOptions): StreamHub {
 
   // Open the slot's stream: unfiltered by default; to the current subscribers' spec in
   // server-filter mode, resuming after `startAfter` when given.
+  // A projected slot's stream ends with its projection, after the $match: MongoDB filters on the
+  // whole event, then sends what is left.
   async function open(slot: Slot, startAfter?: unknown): Promise<{ stream: HubStream; opened?: OpenedSpec }> {
-    if (!serverSideFilters) return { stream: await openStream(slot.dbName, slot.model) }
+    const projection = slot.projection
+    if (!serverSideFilters) {
+      if (!projection) return { stream: await openStream(slot.dbName, slot.model) }
+      // The document looked up, as without a projection: the filters read its kept fields.
+      return { stream: await openStream(slot.dbName, slot.model, { pipeline: [projection.stage], fullDocument: true }) }
+    }
     const spec = currentSpec(slot)
     const stream = await openStream(slot.dbName, slot.model, {
-      pipeline: spec.pipeline,
+      pipeline: projection ? [...spec.pipeline, projection.stage] : spec.pipeline,
       fullDocument: spec.opened.fullDocument,
       ...(startAfter !== undefined ? { startAfter } : {}),
     })
@@ -290,6 +394,11 @@ export function createStreamHub(opts: StreamHubOptions): StreamHub {
       .then(({ stream, opened }) => {
         attach(slot, stream, opened)
         return slot.stream === stream ? slot.ready : undefined
+      })
+      .catch((err) => {
+        // Counted here, once per open: every subscriber and reconnect waiting on it sees the error.
+        if (noteFailure(slot, err, false)) moveToUnprojected(slot)
+        throw err
       })
       .finally(() => {
         slot.opening = undefined
@@ -322,6 +431,14 @@ export function createStreamHub(opts: StreamHubOptions): StreamHub {
     slot.stream = stream
     slot.opened = opened
     const attachedAt = Date.now()
+    // Whether it ever ran on the server: only a failure before that can be MongoDB refusing the
+    // pipeline (a killed cursor, a stale shard, … end a stream that ran).
+    let started = false
+    const start = () => {
+      started = true
+      if (slot.projection && slot.stream === stream) refusals.delete(slot.projection.key)
+    }
+    stream.on("resumeTokenChanged", start)
     const covered: [Subscriber, unknown][] = []
     for (const [sub, token] of slot.pending) {
       if (!covers(opened, sub)) continue
@@ -335,6 +452,7 @@ export function createStreamHub(opts: StreamHubOptions): StreamHub {
     stream.on("change", (change: any) => {
       if (slot.stream !== stream) return
       slot.failures = 0
+      if (!started) start()
       const type = (change.operationType || "update") as StreamHubChangeType
       const doc = change.fullDocument ?? null
       let paths: string[] | null | undefined // the update's changed paths, once per change
@@ -366,6 +484,10 @@ export function createStreamHub(opts: StreamHubOptions): StreamHub {
       slot.stream = null
       slot.ready = undefined
       stream.close().catch(() => {})
+      if (noteFailure(slot, reason, started)) {
+        moveToUnprojected(slot)
+        return
+      }
       void reconnect(slot)
     }
     stream.on("error", (err: Error) => ended(err))
@@ -424,6 +546,119 @@ export function createStreamHub(opts: StreamHubOptions): StreamHub {
         scheduleReopen(slot)
       }
     }
+  }
+
+  // A projection's streams failed REFUSALS_BEFORE_FALLBACK times in a row before they started
+  // (refusedPipeline; the cluster's failures neither count nor reset). Kept if MongoDB does not
+  // take its $project, every subscriber's query answered once and never again, while the hub
+  // retried for ever and the live queries ignored its "error". But an error code alone cannot
+  // say the $project is at fault (an authentication failure, a $match MongoDB refuses, a lost
+  // resume point fail it just the same). So the same stream is opened twice, side by side, with
+  // and without the projection: only when the one with it fails before starting while the one
+  // without starts is the projection refused. Anything else — both fail, or the projected one
+  // starts — leaves it on, its count at zero.
+  async function probeProjection(slot: Slot, err: any) {
+    const key = slot.projection!.key
+    const generation = shutdowns
+    probing.add(key)
+    try {
+      const { dbName, model } = slot
+      const spec = serverSideFilters ? currentSpec(slot) : undefined
+      const fullDocument = spec ? spec.opened.fullDocument : true
+      const cancelled = () => shutdowns !== generation
+      const [withIt, without] = await Promise.all([
+        startsOnServer(
+          () => openStream(dbName, model, { pipeline: [...(spec?.pipeline ?? []), slot.projection!.stage], fullDocument }),
+          cancelled
+        ),
+        startsOnServer(() => (spec ? openStream(dbName, model, { pipeline: spec.pipeline, fullDocument }) : openStream(dbName, model)), cancelled),
+      ])
+      if (cancelled()) return // the hub shut down meanwhile: decide nothing
+      // Refused only when the projected stream was REFUSED (not slow, not a lost connection or a
+      // full pool) and the other started.
+      if (withIt !== "refused" || without !== "started") {
+        refusals.delete(key)
+        return
+      }
+      refusedProjections.add(key)
+      refusals.delete(key)
+      console.warn(
+        `[mogobase/streamHub] MongoDB refuses the projected stream of ${dbName}.${model} (streamFields): it failed ` +
+          `${REFUSALS_BEFORE_FALLBACK} times in a row before starting (${err?.codeName ?? err?.code}: ${err?.message}), ` +
+          `and opened side by side, the stream with the projection failed while the one without started. Its live ` +
+          `queries watch the unprojected stream instead, whole documents, as without streamFields; so do new ones ` +
+          `on ${model}, in any database with no projected stream open, for the rest of this process.`
+      )
+      // Each projected slot of it with no stream running moves now; a running one when its stream ends (noteFailure).
+      for (const other of [...slots.values()]) if (other.projection?.key === key && !other.stream) moveToUnprojected(other)
+    } finally {
+      probing.delete(key)
+    }
+  }
+
+  // How a probe's stream fared: "started" on the server (its first resume token or change),
+  // "refused" (it, or its open, failed with an error refusedPipeline takes), or "inconclusive" —
+  // any other failure (a lost connection, a full pool: the probe's own stream may meet one the
+  // other did not), a close, or no start within probeStartTimeoutMs from the open (a hung open
+  // included: it no longer held `probing` for good). Closed either way, one that opens late too;
+  // a shutdown closes the probes still waiting (probeStreams).
+  function startsOnServer(open: () => Promise<HubStream>, cancelled: () => boolean): Promise<"started" | "refused" | "inconclusive"> {
+    return new Promise((resolve) => {
+      let stream: HubStream | undefined
+      let settled = false
+      const finish = (how: "started" | "refused" | "inconclusive") => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (stream) {
+          probeStreams.delete(stream)
+          stream.close().catch(() => {})
+        }
+        resolve(how)
+      }
+      const failed = (err: unknown) => finish(refusedPipeline(err) ? "refused" : "inconclusive")
+      const timer = setTimeout(() => finish("inconclusive"), probeStartTimeoutMs)
+      timer.unref?.()
+      // Through a promise: an openStream that throws at once is a failed open, not a throw out of here.
+      Promise.resolve().then(open).then((opened) => {
+        if (settled || cancelled()) {
+          opened.close().catch(() => {})
+          return finish("inconclusive")
+        }
+        stream = opened
+        probeStreams.add(opened)
+        opened.on("resumeTokenChanged", () => finish("started"))
+        opened.on("change", () => finish("started"))
+        opened.on("error", failed)
+        opened.on("close", () => finish("inconclusive"))
+      }, failed)
+    })
+  }
+
+  // A projected slot whose projection MongoDB refuses: its subscribers move to the (database,
+  // model)'s unprojected slot — the stream sync and fallback watches already share, not a second
+  // one of whole documents — and re-read once it runs.
+  function moveToUnprojected(slot: Slot) {
+    forget(slot)
+    slot.stream?.close().catch(() => {})
+    slot.stream = null
+    const moved = [...slot.subs]
+    if (!moved.length) return
+    const target = slotFor(slotKey(slot.dbName, slot.model), slot.dbName, slot.model)
+    let changed = false
+    for (const sub of moved) {
+      removeSub(slot, sub)
+      sub.slot = target
+      if (addSub(target, sub)) changed = true
+      // No join point to resume from: told to re-read once a stream covers it (server-filter mode).
+      if (serverSideFilters && !covers(target.opened, sub)) target.pending.set(sub, undefined)
+    }
+    if (target.reconnecting) return // its reconnect opens the stream and tells everyone to re-read
+    if (serverSideFilters && changed && target.stream) scheduleReopen(target)
+    // Writes since the projected stream failed reached none of them: re-read once covered.
+    ensureStream(target)
+      .then(() => notify(moved.filter((sub) => sub.slot === target && target.subs.has(sub) && !target.pending.has(sub)), "resync"))
+      .catch(() => void reconnect(target))
   }
 
   // A slot its last subscriber left: out of the map, its reopen timer cancelled — on every path
@@ -508,27 +743,30 @@ export function createStreamHub(opts: StreamHubOptions): StreamHub {
       if (!isSupportedFilter(filter)) {
         throw new Error(`unsupported filter operator in ${stableStringify(filter)}`) // JSON.stringify threw on a BigInt
       }
-      const key = slotKey(dbName, model)
-      let slot = slots.get(key)
-      if (!slot) {
-        slot = {
-          key,
-          dbName,
-          model,
-          stream: null,
-          subs: new Set(),
-          reconnecting: false,
-          failures: 0,
-          reopenFailures: 0,
-          filters: new Map(),
-          everything: 0,
-          docReaders: 0,
-          pending: new Map(),
+      // A projected stream: one slot per field set, however it was listed. Refused when the
+      // filter reads something the projection drops — it would never match again.
+      let fields: readonly string[] | undefined
+      if (options?.fields) {
+        const normalized = normalizeFieldList(options.fields)
+        if (normalized.refused.length) {
+          throw new Error(`[mogobase/streamHub] cannot project ${model}'s stream: ${normalized.refused.join("; ")}`)
         }
-        slots.set(key, slot)
+        const dropped = droppedPath(filter, normalized.fields)
+        if (dropped !== undefined) {
+          throw new Error(
+            `[mogobase/streamHub] a filter on ${dropped} cannot use ${model}'s stream projected to ` +
+              `[${normalized.fields.join(", ")}]: the projection drops it`
+          )
+        }
+        // A projection MongoDB refuses (probeProjection): the unprojected slot — unless a projected
+        // slot of it is open in this database, whose stream runs: joined, not doubled.
+        const refused = refusedProjections.has(projectionKey(model, normalized.fields))
+        if (!refused || slots.has(slotKey(dbName, model, normalized.fields))) fields = normalized.fields
       }
+      const slot = slotFor(slotKey(dbName, model, fields), dbName, model, fields)
       const sub: Subscriber = {
         id: nextSubId++,
+        slot,
         filter,
         cb,
         ignoreFields: options?.ignoreFields,
@@ -549,28 +787,45 @@ export function createStreamHub(opts: StreamHubOptions): StreamHub {
         try {
           await ensureStream(slot)
         } catch (err) {
-          removeSub(slot, sub)
-          if (slot.subs.size === 0) forget(slot)
-          throw err
+          const at = sub.slot
+          if (at === slot) {
+            removeSub(at, sub)
+            if (at.subs.size === 0) forget(at)
+            throw err
+          }
+          // Moved as the open failed (a refused projection, moveToUnprojected): served by the
+          // unprojected slot once ITS stream runs, as any subscribe — or, while it reconnects, by the
+          // reconnect, which tells it to re-read. Its open failing too fails this subscribe, as any.
+          if (!at.reconnecting) {
+            try {
+              await ensureStream(at)
+            } catch (movedErr) {
+              removeSub(at, sub)
+              if (at.subs.size === 0) forget(at)
+              throw movedErr
+            }
+          }
         }
       }
       let unsubscribed = false
       return async () => {
         if (unsubscribed) return
         unsubscribed = true
-        const changedOnLeave = removeSub(slot!, sub)
-        if (slot!.subs.size === 0) {
+        // Where it is now: a refused projection moved it (moveToUnprojected).
+        const at = sub.slot
+        const changedOnLeave = removeSub(at, sub)
+        if (at.subs.size === 0) {
           // Remove the slot from the map *before* awaiting stream.close().
           // Otherwise, during the close await, a concurrent subscribe() for
           // the same (database, model) would attach to this dying slot, then be orphaned
           // when slots.delete() runs after the await — symptom: subscriber
           // never receives events.
-          forget(slot!)
+          forget(at)
           try {
-            await slot!.stream?.close()
+            await at.stream?.close()
           } catch {}
-        } else if (serverSideFilters && changedOnLeave && slot!.stream) {
-          scheduleReopen(slot!)
+        } else if (serverSideFilters && changedOnLeave && at.stream) {
+          scheduleReopen(at)
         }
       }
     },
@@ -578,6 +833,8 @@ export function createStreamHub(opts: StreamHubOptions): StreamHub {
       return slots.size
     },
     async shutdown() {
+      shutdowns++
+      for (const stream of [...probeStreams]) stream.close().catch(() => {})
       for (const [, slot] of slots) {
         slot.subs.clear() // an open still in flight closes itself on landing
         if (slot.reopenTimer) clearTimeout(slot.reopenTimer)

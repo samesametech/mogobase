@@ -14,6 +14,7 @@ import {
   type StampIndexField,
 } from "@/runtime/models"
 import { diffIndexSpecs, specNamedInError, type IndexDiff } from "./indexes"
+import { isClusterError } from "./clusterError"
 import { stableStringify } from "@/server/stableStringify"
 
 const DB_GLOBAL_KEY = "__mogobase_db__"
@@ -65,22 +66,6 @@ const FIRST_USE_RETRY_GAP_MS = 1000
 /** A delay ±25%: replicas that failed together (one election) must not retry in lockstep. */
 export const jittered = (delay: number, random = Math.random()) => Math.round(delay * (0.75 + random * 0.5))
 
-// A failure about the cluster rather than the specs — no primary, a lost connection, a
-// shutdown, no privilege — fails every spec the same way.
-const CLUSTER_ERROR_CODES = new Set([6, 7, 13, 89, 91, 189, 262, 9001, 10107, 11600, 11602, 13435, 13436])
-const CLUSTER_ERROR_NAMES = new Set([
-  "MongoNetworkError",
-  "MongoNetworkTimeoutError",
-  "MongoServerSelectionError",
-  "MongoNotConnectedError",
-  "MongoTopologyClosedError",
-])
-function isClusterError(err: any): boolean {
-  if (!err) return false
-  if (CLUSTER_ERROR_NAMES.has(err.name)) return true
-  if (typeof err.hasErrorLabel === "function" && err.hasErrorLabel("RetryableWriteError")) return true
-  return CLUSTER_ERROR_CODES.has(err.code)
-}
 
 const DEFAULT_URI_FALLBACK = "mongodb://localhost:27017"
 

@@ -3,6 +3,13 @@
 What changes between major versions, and how to find and fix each change in an app. Written to be
 followed step by step by the app's AI agent.
 
+## 4.0.1 → 4.1.0: nothing to change
+
+No breaking change: `npm i mogobase@^4.1.0`. New and optional: **`streamFields`**, an `attachMogobaseWebSocket` option projecting a model's shared live-query stream to the document fields its watch filters read (configuration and scaling guides). To adopt it for a collection with big rows:
+- Find: the watches on it, `rg -n 'ctx\.watch\("<model>"' mogobase/` (and any `ctx.watch(<variable>` that may name it); note every field their filters read.
+- Fix: `attachMogobaseWebSocket(server, "/ws", { ..., streamFields: { <model>: ["<field>", …] } })` in `server.ts`.
+- Verify: after opening the app's screens, no `does not keep` line in the log (each names a field to add); live queries on the model still update on insert, update and delete.
+
 ## 4.0.0 → 4.0.1: zod 4.6.6 or newer
 
 mogobase's `v` is its own `zod/v4`, and its floor is now `zod ^4.6.6` (security: GHSA-mrhx-c7xc-m3w5, memory exhaustion while validating an oversized constrained collection, reachable through any handler's args). A fresh install of 4.0.0 already resolved zod 4.4 or newer, so this can apply to 4.0.0 too. Upgrade with `npm i mogobase@^4.0.1`.

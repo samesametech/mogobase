@@ -341,7 +341,8 @@ export function changedPaths(change: any): string[] | null {
   const desc = change.updateDescription
   if (!desc || typeof desc !== "object") return null
   return [
-    ...Object.keys(desc.updatedFields ?? {}),
+    // A list of names on a projected stream (streamProjection), an object of values otherwise.
+    ...(Array.isArray(desc.updatedFields) ? desc.updatedFields : Object.keys(desc.updatedFields ?? {})),
     ...(Array.isArray(desc.removedFields) ? desc.removedFields : []),
     ...(Array.isArray(desc.truncatedArrays) ? desc.truncatedArrays.map((t: any) => t?.field) : []),
   ].filter((p): p is string => typeof p === "string")

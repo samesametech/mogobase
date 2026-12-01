@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.1.0
+
+### Added
+
+- **`streamFields`**, an `attachMogobaseWebSocket` option: per model, the document fields its shared live-query change stream carries — `streamFields: { app_records: ["organizationId", "livemode", "tableId"] }`. MongoDB then sends each change of that model with the listed `fullDocument` fields and mogobase's own (`_id`, `createdAt`, `updatedAt`, `deletedAt`), the event's routing fields (`_id` — the resume token, unchanged — `operationType`, `documentKey`, `ns`, `clusterTime`) and the names of the fields an update changed (which `ignoreFields` reads), never the updated values. A collection whose rows hold big maps no watch filter reads no longer ships them, with every change, to every app server. Works in both hub modes (after the `$match` with `serverSideWatchFilters`). A model not listed is unchanged. The stage was run against MongoDB 6.0, 7.0 and 8.0.
+  - A watch whose filter reads anything the projection drops (a field not listed, `updateDescription.*`) is not refused: it watches the model's unprojected shared stream, as without the option, with a warning once per model and path (`… filters on fullDocument.status, which streamFields.app_records does not keep … Add "status" to streamFields.app_records …`).
+  - Sync streams are never projected; nor are watches on a change stream of their own.
+  - If a projected stream fails three times in a row before it starts (an error MongoDB answered with, not a cluster failure or a transient one), the same stream is opened with and without the projection side by side. Only if the one with it fails while the one without starts is the projection given up (`MongoDB refuses the projected stream of …`): its live queries move to the model's unprojected stream and re-run, and new ones go unprojected wherever no projected stream of the model runs, rather than be left without updates.
+  - What the option cannot use (not a plain object, a model's value not an array, an invalid field name, a model with no usable field) is warned about at attach and left out.
+
+No breaking change. Upgrading guide: "4.0.1 → 4.1.0".
+
 ## 4.0.1
 
 ### Security
