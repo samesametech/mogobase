@@ -22,6 +22,55 @@ The build output is published as ESM (`"type": "module"`, `exports` map). Source
 
 There is no linter or CI configured. Do not add CI/lint tooling without being asked.
 
+## How to work — six habits
+
+Most review findings here broke a rule the code already had: a second door that skipped a check, or a review round's own fix that became the next round's bug. More rule text is not the cure. These steps stop a finding while the code is being written.
+
+1. **Fix the class, not the case.** Reproduce the bug, then ask why until the answer is a wrong decision in the code. `rg` every other place that makes the same decision and fix them in the one function they share. mogobase has two of most things: attachWs and the legacy `ws.ts`, the hub and streams of their own, live-query watches and sync streams, the HTTP doors and the sockets, and sync's pull, push and watch (the watch path once checked only the policy while pull and push were default-deny). A guard, default, retry, clamp or `catch` added where the symptom showed is a fix only when the state it handles is allowed to exist; otherwise find what wrote that state.
+2. **Everything survives a second run.** Before writing an open, retry, reconnect, reopen, index build, or a write the engine makes for the caller, answer two questions. What does it do when it runs twice (a second `subscribe`, a second `connect()`, a retry after a timeout)? What does the next step find if this one was superseded, or died, after each `await`? Act on the state as it is now, never on what an earlier call meant to do. Examples: the `slot.stream === stream` check, a generation counter (`syncGen`, `_connectionEpoch`, `shutdowns`), soft-deleting live rows only (`liveOnly`).
+3. **A table before another branch.** When a change adds one more arm to an `if` chain, a second flag that must agree with the first, or the same check in a second file, put the fact in one table, `Set` or `as const` list (`TRANSIENT_STREAM_CODES`, `KEPT_EVENT_FIELDS`, `CLIENT_ENGINE_FIELDS`, `UPDATE_STRIPPED`) and read it from there. Leave code alone that is local, clear and not growing.
+4. **One checked step at a time.** A fix starts with the test that fails without it: watch it fail, then fix. Where the unit suite cannot reach (a change stream, an index build, a failover), the integration suite runs a real replica set. Cut longer work into steps that each end in a check you ran (`npx tsc --noEmit`, the module's test file), green before the next begins. A fix made in a review round is a step like any other: that is where the next round's bugs come from.
+5. **Prove it on the real thing.** Done means exercised against a real `mongod`: the integration suite, the MongoDB versions a change claims to support, and, for a change made for an app, that app's scenario. A clean typecheck and green unit tests, which mock the driver, are not that. Read a check's output whole (a piped `| rg` can hide a red test). When a check surprises you, doubt how you looked before you doubt the code. Say what you could not run.
+6. **A test must be able to fail.** Break the behaviour a new test guards, watch it go red, restore. The expected value comes from the requirement, never from the code under test or from data the test built itself. Pair a "never happens" assertion with the case where it does: no re-run on a stamp-only update, and a re-run on a real one. A test that only waits for nothing to arrive passes on a dead stream too.
+
+## KISS, DRY & comments
+
+Behaviour-preserving simplicity is the house style: the plainest idiom that works, no premature abstraction, no speculative option, no error handling for cases that cannot happen. A new option is opt-in, with a default that keeps today's behaviour: no option, no change.
+
+**Comments** explain WHY, never WHAT; the code names itself.
+- At most 2 lines.
+- Don't restate identifiers, and don't name the task or review round that prompted them.
+- Keep genuine rationale: MongoDB and driver gotchas, invariants, the wire contract, why a simpler version broke.
+- The longer story goes in this file's notes for the module, or in the guide (`src/mcp/guides/`).
+- The tree predates the rule: new and rewritten comments follow it, and old ones are not trimmed in an unrelated change.
+
+**DRY** — reach for the canonical home before writing:
+- Retry and reconnect waits → `backoffDelay` (`server/backoff.ts`).
+- Routing a watch or sync filter (hub, a stream of its own, unnarrowed) → `routeWatchInput` / `toServerMatch` (`server/watchInput.ts`).
+- Opening a change stream of its own → `splitWatchOptions` / `openChangeStreamWatch` / `streamStarted` (`server/changeStreamWatch.ts`).
+- Headers handed to a resolver, policy or handler → `headerView` / `copyHeaders` (`server/headers.ts`); a sync policy call → `evaluateSyncPolicy` (`server/sync.ts`).
+- The database a watch or handle targets → `watchTarget` / `dbHandleFor` (`server/requestDb.ts`).
+- A WebSocket message → `handleMessage` (`server/messages.ts`), shared by both transports.
+- A numeric option → `numberOption` (`server/liveQuery.ts`): anything but a number at or above its minimum gives the default, with a warning.
+- Other shared helpers:
+  - a plain document → `isPlainDocument`;
+  - a filter's key → `filterKey` / `stableStringify`;
+  - a cluster failure → `isClusterError`;
+  - the engine's own fields → `CLIENT_ENGINE_FIELDS`.
+
+## Git commits and the review gate
+
+- One summary line. A release ends with its version, `Summary (4.1.0)`, bumped in the same commit (in `package-lock.json`, only the root version lines).
+- **Never** add a `Co-Authored-By: Claude …` (or any AI) trailer. Messages stand alone.
+- Commit locally; the owner pushes and publishes to npm.
+- **The gate before anything reaches `main`** applies to every commit on it and every merge into it. It covers the whole change, not only the last fix:
+  0. `npx tsc --noEmit`, `npm run build` and the FULL `npm test` (unit and integration) pass, with the output read whole.
+  1. `/code-review`, for correctness. Repeat it after fixing until it comes back clean or with only nits: a round's fixes get reviewed in the next round.
+  2. `/security-review`, for security. It covers the sync gate and policy, `clientFields`, internal handlers, headers per run and tenant filters.
+     - Gotcha: it reads committed changes, so it sees an empty diff on uncommitted work. Commit on a branch first (then fast-forward `main`), or walk `git diff` by hand against the same list.
+
+  Fix every finding, or record it as a known limit in this file's notes for the module, with why it can wait. Report each review's outcome. Report anything found outside the change too, and never widen an existing check to make new code fit.
+
 ## Architecture
 
 ### Server (`src/server/`)
