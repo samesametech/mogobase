@@ -438,6 +438,14 @@ earlier versions. Limits: `maxSubscriptionsPerSocket` (default 32),
 its default is in `mogobase://guide/configuration`. Every message and frame is in the protocol guide
 (`mogobase://guide/protocol`, source `src/mcp/guides/protocol.md`).
 
+Since 4.2.0 the bundled `useQuery` / `usePaginatedQuery` can do this: with
+`<MogobaseProvider sharedSocket>` a tab's live queries share one socket (without it, a socket per
+live query, as before). A socket keeps the cookies of its handshake, so an app with logins tells the
+provider who is signed in, `<MogobaseProvider session={loading ? undefined : (user?.id ?? null)}>`:
+when it changes, every mogobase socket (live queries and sync) reconnects, in every tab. Every
+client socket reconnects on a jittered backoff (0.5–1 s, up to 15–30 s), and at once when the tab
+comes back online or into view.
+
 ### Practical capacity
 
 Approximate ceilings on a single Node process backed by a moderately sized
@@ -537,12 +545,12 @@ Guides are served as `mogobase://guide/<slug>` (markdown). Clients can read them
 | `mogobase://guide/scaling` | Shared change streams, debounce, backpressure, pool sizing, capacity, one socket per tab. |
 | `mogobase://guide/configuration` | Every option, environment variable and default, and how to choose values for a project. |
 | `mogobase://guide/protocol` | Every `/ws` message and frame: live queries, many subscriptions per socket (`sid`), `unsubscribe`, sync. |
-| `mogobase://guide/upgrading` | Every breaking change between major versions (3.x → 4.0.0): how to find it in an app, the fix, the log lines to check. |
+| `mogobase://guide/upgrading` | What changes in each release: every breaking change of a major (3.x → 4.0.0) and the optional steps of a minor (4.1.0 → 4.2.0), each with how to find it in an app, the fix or adoption, what to check. |
 
 ### Prompts
 
 - `setup-mogobase` — seeds the assistant with the correct onboarding workflow: run `mogobase_check_setup`, read the overview + setup guides, propose changes, ask before running `mogobase_install`.
-- `upgrade-mogobase` — walks the assistant through a major upgrade: read `mogobase://guide/upgrading`, find each breaking change in the app, fix it, check the log, propose options; never re-run `mogobase_install` over customised files.
+- `upgrade-mogobase` — walks the assistant through an upgrade: read `mogobase://guide/upgrading`, find and fix each breaking change in the app, check the log, propose the optional adoption steps and options (never applied unasked); never re-run `mogobase_install` over customised files.
 
 ## License
 

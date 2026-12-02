@@ -84,6 +84,8 @@ Every numeric option is checked: the three per-socket limits and `maxRerunRows` 
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `online` | — (required) | `true`: live queries over `/ws`. |
+| `sharedSocket` | `false` | `true`: a tab's live queries share one socket, each a `sid` subscription (4.2.0; pass `session` with it, and set `maxSubscriptionsPerSocket` above the most live queries a tab shows). The shared socket closes 5 s after the tab's last live query. `false`: a socket per live query. |
+| `session` | none (`undefined`: not known) | Who is signed in (a user or session id, `null` signed out; `undefined`, a loading state, is ignored). A change reconnects every mogobase socket, in every tab. With `sharedSocket` and no `session`, development builds warn once (`session={null}` for an app without logins). Pass it in any app with logins; `setLiveSession` in `mogobase/runtime` does the same outside React. |
 | `sync` | `false` | Local-first sync through `clientDB`. |
 | `dbName` | `mogobase` | The offline database's name. |
 | `syncOptions.wsUrl` | the page's origin + `/ws` | |
@@ -91,7 +93,7 @@ Every numeric option is checked: the three per-socket limits and `maxRerunRows` 
 | `syncOptions.batchSize` | `200` | Rows per pull / push (the server caps a pull at 1000, a push at 500). |
 | `syncOptions.getAuth` | none | Extra headers for `sync-subscribe` (the handshake's headers are what the server checks). |
 | `syncOptions.conflictResolver` | server wins | |
-| reconnect | every 3 s (fixed) | Both sync engines reconnect, re-subscribe and pull on their own. |
+| reconnect | 0.5–1 s, then up to 15–30 s: each wait random between half and all of 1 s doubling to 30 s (the sync engines: at most 3 s, as 4.1's fixed 3 s) | Every client socket (the hooks' and both sync engines'). A socket up 10 s forgets its failures. Offline: waits for the network, trying anyway at the longest wait (navigator.onLine can be wrong). A new live query makes a waiting tab socket try at once. Back online or a session change: at once; back in view: at once, at most once a second. They re-subscribe (sync also pulls) on their own. |
 
 ## Fixed internals (not settable; here so their effects are not a surprise)
 
@@ -108,7 +110,7 @@ Every numeric option is checked: the three per-socket limits and `maxRerunRows` 
 
 ## Choosing values for a project
 
-- **Many live queries per screen** (dashboards, multi-pane apps): one socket per tab with `sid`s (protocol guide); `maxSubscriptionsPerSocket` above the most a screen shows, with margin; `maxConcurrentRunsPerSocket` 4–8; `maxPoolSize` above shared streams + subscriptions with own streams + query concurrency.
+- **Many live queries per screen** (dashboards, multi-pane apps): one socket per tab (`<MogobaseProvider sharedSocket session>` since 4.2.0; an own client: `sid`s, protocol guide); `maxSubscriptionsPerSocket` above the most live queries a tab shows, with margin; `maxConcurrentRunsPerSocket` 4–8; `maxPoolSize` above shared streams + subscriptions with own streams + query concurrency.
 - **Write-heavy collections** (webhooks, imports, metrics): `ignoreFields` on watches of stamped fields; `refetchDebounceMs` 200–500; `serverSideWatchFilters: true` if most writes concern rows few subscribers watch.
 - **Big rows on watched collections** (a row holding maps of cells, attachments, long text): `streamFields: { <model>: [...] }` listing exactly the fields that model's watch filters read — usually the tenant and parent ids (`rg -n 'ctx\.watch\("<model>"' mogobase/`). After deploying, open the app's screens and check the log for `does not keep`: each such line names a field to add.
 - **Long scrolled lists**: keep `maxRerunRows` near what users actually see; it bounds every write's cost.

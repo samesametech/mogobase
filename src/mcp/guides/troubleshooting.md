@@ -16,6 +16,14 @@ Root causes, in order of likelihood:
 3. **Handler file didn't load.** If `./mogobase/foo.ts` isn't imported by the custom `server.ts`, registration never happens. Confirm the file is present and the boot log shows `[mogobase] loaded ./mogobase/foo.ts`.
 4. **Missing `watch()` call in the query handler.** Live updates require the handler to call `ctx.watch("modelName")`. Without it, the query returns once and doesn't refresh.
 
+## After a logout and a login, live queries show the previous user's data
+
+The WebSocket (the tab's one with `sharedSocket`, the sync engines', or a live query's kept mounted across the login) was opened under the previous login and keeps the cookies of its handshake. Pass the signed-in user to the provider, `<MogobaseProvider session={loading ? undefined : (user?.id ?? null)}>` (`undefined` only while the auth state loads, `null` when signed out), or call `setLiveSession(...)` from `mogobase/runtime` on login and logout: every mogobase socket then reconnects, in every tab. Without `sharedSocket` (the default), each live query has a socket of its own, which only helps the queries mounted after the login. See the provider guide, **Signing in and out**.
+
+## `Too many subscriptions on this socket` in the browser console
+
+A tab shows more live queries than the server's `maxSubscriptionsPerSocket` (default 32): the extra ones wait and retry until others unmount. Raise it in `server.ts`: `attachMogobaseWebSocket(server, "/ws", { maxSubscriptionsPerSocket: 64 })`.
+
 ## "Query X not found" from the WebSocket
 
 The handler didn't register. Check:

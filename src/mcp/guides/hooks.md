@@ -20,7 +20,7 @@ export function TodoList() {
 }
 ```
 
-**Online mode**: opens a native WebSocket to `/ws` on `window.location.origin`, sends `{ type: "query", name: "listTodos", args: {} }`, receives a `QueryResult`, and re-runs the handler on every matching change-stream event. Each re-run replaces `data` wholesale. For cursor-paginated results, use `usePaginatedQuery` instead.
+**Online mode**: opens a WebSocket to `/ws` on `window.location.origin` (with `<MogobaseProvider sharedSocket>`, subscribes on the tab's one socket instead, each live query a `sid` on it; see **Sockets and reconnects**), sends `{ type: "query", name: "listTodos", args: {} }` (with a `sid` on the tab socket), receives a `QueryResult`, and re-runs the handler on every matching change-stream event. Each re-run replaces `data` wholesale. For cursor-paginated results, use `usePaginatedQuery` instead.
 
 **Offline mode**: runs the handler directly against `clientDB` and re-runs on `clientDB.observeChanges(collectionName)` events.
 
@@ -84,9 +84,9 @@ Client → server:
 
 | Frame | When |
 |---|---|
-| `{ type: "paginated-query", name, args: { ...args, paginationOpts } }` | First mount or when `args` / `pageSize` change. |
-| `{ type: "paginated-query-load-next" }` | `loadNext()` — appends the next page using the stored next cursor. |
-| `{ type: "paginated-query-load-previous" }` | `loadPrevious()` — prepends the previous page. |
+| `{ type: "paginated-query", name, args: { ...args, paginationOpts }, sid }` | First mount or when `args` / `pageSize` change. |
+| `{ type: "paginated-query-load-next", sid }` | `loadNext()` — appends the next page using the stored next cursor. |
+| `{ type: "paginated-query-load-previous", sid }` | `loadPrevious()` — prepends the previous page. |
 
 Server → client:
 
@@ -97,7 +97,7 @@ Server → client:
 
 The server tracks `loadedCount` per subscription and re-reads that many rows on refetches (up to `maxRerunRows`), so scrolled-through pages stay visible after a live refresh as long as the window is within the cap. Concurrent `loadNext`/`loadPrevious` and live refetches are serialized on a per-subscription promise chain, so client frames never arrive out of order.
 
-**Request ids (`rid`).** Any request frame above (and `{ type: "query" }`) may carry `rid` — a string of at most 200 characters, or a number. The server echoes it on the answers: the request's own answer, and every re-run after it, carry the rid that was current when that run **started**; a load message's `rid` becomes the subscription's current one. So after a write, a client that re-asks with a new `rid` can tell the answer it asked for (new `rid`, read after the request arrived) from one already in flight (older `rid`, possibly read before the write), and clear a "stale" mark only on the former. A client that sends no `rid` gets frames without one. The bundled hooks do not send one.
+**Request ids (`rid`).** Any request frame above (and `{ type: "query" }`) may carry `rid` — a string of at most 200 characters, or a number. The server echoes it on the answers: the request's own answer, and every re-run after it, carry the rid that was current when that run **started**; a load message's `rid` becomes the subscription's current one. So after a write, a client that re-asks with a new `rid` can tell the answer it asked for (new `rid`, read after the request arrived) from one already in flight (older `rid`, possibly read before the write), and clear a "stale" mark only on the former. A client that sends no `rid` gets frames without one. On the shared tab socket the bundled hooks send a fresh `rid` with every subscribe (their loads carry the current one) and drop any frame answering an earlier send of the same `sid`; with `sharedSocket={false}` they send none.
 
 ### TanStack Virtual compatibility
 
@@ -129,6 +129,16 @@ Pass `getItemKey: (i) => results[i]?._id` to keep virtualizer row positions stab
 
 In offline mode the hook runs the handler directly against `clientDB`, uses returned cursors for `loadNext` / `loadPrevious`, and re-runs the page fetch whenever any watched collection fires `observeChanges`. Unlike the online path, offline refetches are always scoped to the initial `pageSize` — the loaded window is not preserved offline, so scrolled-through pages collapse back to a single page on any watched change. Preserving scroll position is the consumer's job.
 
+## Sockets and reconnects
+
+- **A socket per live query**, by default: each `useQuery` / `usePaginatedQuery` opens its own, closed when the component unmounts.
+- **One socket per tab** (4.2.0, opt-in: `<MogobaseProvider sharedSocket>`, with `session`). The first live query opens it; each `useQuery` / `usePaginatedQuery` is a `sid` subscription on it, unsubscribed when the component unmounts. A tick's subscribes and unsubscribes (React runs a commit's cleanups and mounts in one) go out together at its end: the unsubscribes first, then the subscribes; a query unmounted and mounted again with the same arguments in that tick (React Strict Mode, a route change between screens sharing it, in any mount order) keeps its `sid` and is asked again on it, which the server replaces in place, so the new component gets its own answer — and Strict Mode's first mount sends one subscribe. The socket closes 5 s after the tab's last live query unmounts, which rides out a remount (Strict Mode, a route change). Without `sharedSocket`, each hook keeps a socket of its own.
+- **Reconnects.** A socket that closes on its own (a deploy, a proxy cutting an idle connection, the network) reconnects after 0.5–1 s, then waits up to twice as long each time, to 15–30 s: each wait is random between half and all of 1 s doubling to 30 s, so tabs a deploy dropped together come back apart. Failures are forgotten once a socket stays up 10 s. While the browser reports offline it waits for the network, trying anyway at the longest wait (15–30 s), since `navigator.onLine` can be wrong; a tab coming back online reconnects at once, and one coming back into view or a new live query mounting does too (at most once a second). On the new socket every live query is sent again; the server runs each handler afresh, so a reconnect is also a refetch. A paginated query comes back as its first page.
+- **Sessions.** When the provider's `session` changes, every socket reconnects at once, in every tab, so none keeps the previous login's cookies (provider guide, **Signing in and out**).
+- **The subscription cap** (with `sharedSocket`). A tab's live queries count together toward the server's `maxSubscriptionsPerSocket` (default 32). Past it, a live query waits, with a console warning once per wait (`Too many subscriptions on this socket …: <name> waits for a place, trying again at most every 4 s`), and gets in as soon as another live query of the tab that held a place unmounts or is ended by a failed run (else it retries at most every 4 s — 0.5–1 s, 1–2 s, then 2–4 s — since the server frees a place whose run was still going without telling the client; a refusal of that early try does not lengthen its wait). A live query unmounted while its handler or its watches are still running keeps its place on the server until they finish (at most 15 s), so on a route change away from a slow screen the two screens' queries can briefly count together. Raise the server's cap above the most live queries a tab shows, with that margin.
+- **The other per-socket limits cover the tab** (with `sharedSocket`). `maxConcurrentRunsPerSocket` (default 4) handler runs at once for all the tab's live queries, so four slow handlers delay the others' first answers (up to `turnTimeoutMs`, 5 s); and backpressure (`maxBufferedBytes`, 1 MiB) holds the change-triggered re-runs of every live query of the tab while one large frame drains. For dashboards of many cheap queries, raise `maxConcurrentRunsPerSocket` (4–8); keep large paginated windows bounded with `maxRerunRows`.
+- The sync engines' socket reconnects the same way: one function does it for every client socket, `openClientSocket` in `mogobase/runtime`.
+
 ## URL resolution
 
 Hooks derive the WS/HTTP origin from `window.location` by default. Override via env:
@@ -143,6 +153,7 @@ Useful when the mogobase server runs on a different origin than the Next.js app.
 The files copied by `mogobase install` are intentionally normal TS files — not compiled library code. You can edit them to:
 
 - Add auth headers to the fetch + WebSocket handshake.
+- Change how the tab's socket is shared or retried (`wsConnect.ts`).
 - Swap the WebSocket transport for server-sent events.
 - Add toast notifications on mutation errors.
 - Use a different loading state shape.
@@ -151,4 +162,4 @@ Do NOT edit `@/hooks` to change handler semantics — the custom behavior lives 
 
 ## Provider requirement
 
-All three hooks rely on `useMogobase()` to get `online` / `clientDB`. They throw if the consumer hasn't wrapped the app in `<MogobaseProvider>`. See `provider` guide.
+All three hooks rely on `useMogobase()` to get `online` / `clientDB` / `sharedSocket`. They throw if the consumer hasn't wrapped the app in `<MogobaseProvider>`. See `provider` guide.

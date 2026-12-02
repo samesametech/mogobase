@@ -337,8 +337,14 @@ type SyncHandle = {
 The provider stores the handle in a ref and cancels it on unmount or when
 `online`/`sync`/`clientDB` props change.
 
-WS reconnection: each engine has a 3s reconnect loop; on reconnect a
-`sync-subscribe` is re-sent and a fresh resync is triggered.
+WS reconnection: each engine's socket comes from `openClientSocket` (`mogobase/runtime`),
+as the hooks' does: it reconnects after 0.5–1 s, then waits up to 1.5–3 s (jittered; never longer
+than 4.1's fixed 3 s), at once when the tab comes back online or into view, and at once when the
+provider's `session` changes
+(a socket keeps its handshake's cookies). A session reconnect is not reported as an `error` status
+(a request it cuts short leaves the status `idle` until the new socket opens). It does not clear the
+local store or its checkpoints: key `dbName` on the user and do a full page load on login and logout. On reconnect a `sync-subscribe` is re-sent and a
+fresh resync is triggered.
 
 ## Stability
 

@@ -45,6 +45,8 @@ A socket now carries many subscriptions, each with a client-chosen `sid` (see th
 
 So moving a tab from ten sockets to one removes nine sockets' fixed cost; the per-subscription cost is unchanged. Change streams are per (database, model), not per socket, either way.
 
+The bundled hooks use one socket per tab since 4.2.0 when the provider asks for it (`<MogobaseProvider sharedSocket session>`; without it, a socket per live query). A tab's live queries then count together toward `maxSubscriptionsPerSocket`: set it above the most live queries a tab shows. The other per-socket limits cover them together too: `maxConcurrentRunsPerSocket` handler runs at once for the whole tab, and `maxBufferedBytes` backpressure holds every live query's re-runs while one large frame drains. Client reconnects are jittered (each wait random between half and all of 1 s doubling to 30 s), so after a deploy the tabs of every user come back spread over the wait rather than in one burst of handshakes and handler runs.
+
 Runs of one socket's subscriptions are capped at `maxConcurrentRunsPerSocket` (default 4) at once, so a tab opening fifty live queries does not take fifty pooled connections at the same moment; and `maxSubscriptionsPerSocket` (default 32) bounds what one socket can hold.
 
 ## Per-process capacity

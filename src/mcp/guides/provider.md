@@ -18,6 +18,8 @@ import MogobaseProvider, { useMogobase } from "mogobase/provider"
 | `clientDB` | `MogobaseClientDB` | **Required when `online={false}` OR when `sync={true}`.** The offline-store singleton — import from `mogobase/client-db` (RxDB) or `mogobase/client-db/watermelon` (WatermelonDB) and pass the default export. The provider holds zero references to either backend module, so consumers that never pass `clientDB` ship neither package's code. |
 | `sync` | `boolean` | When `true` (and `online={true}`), enables local-first mode: hooks always go through `clientDB`, and a background engine continuously replicates between `clientDB` and the server. See the **Sync Mode (Local-First)** guide for the full wire protocol and limitations. |
 | `syncOptions` | `SyncOptions` | Configuration for the sync engine: `wsUrl`, `getAuth`, `models`, `conflictResolver`, `batchSize`. **Memoize this object** — it's part of the boot effect's dep array and an inline `{}` will tear down + restart sync on every render. |
+| `session` | `string \| number \| null` | Who is signed in: a user or session id, `null` when signed out, `undefined` while your auth state loads (ignored: report `null`, not `undefined`, when signed out). A WebSocket keeps the cookies of its handshake, so when this changes every mogobase socket reconnects (live queries and sync, in every tab of the origin). Pass it whenever live queries or sync run under a login: see **Signing in and out**. |
+| `sharedSocket` | `boolean` (default `false`) | `true`: a tab's live queries share one WebSocket, each a `sid` subscription on it (4.2.0; pass `session` with it). `false`: a socket per live query, as before. |
 
 ## Online-only setup
 
@@ -132,6 +134,28 @@ export default function Providers({ children }: { children: React.ReactNode }) {
 Reads always come from the local store; writes are forwarded to MongoDB
 asynchronously, and server changes are pushed back live. See the **Sync Mode**
 guide for the wire protocol, conflict resolution, and known limitations.
+
+## Signing in and out
+
+A WebSocket carries the cookies its handshake sent for as long as it stays open. With `sharedSocket`, a tab's live queries share one socket that outlives any one screen, so after a logout and a login in the same tab, without a page load, new live queries would run on a socket opened under the previous login; the sync engines' socket, and a live query kept mounted across the login, do the same in any mode. Tell mogobase who is signed in:
+
+```tsx
+const { user, loading } = useAuth() // your auth library
+return (
+  <MogobaseProvider online={true} session={loading ? undefined : (user?.id ?? null)}>
+    {children}
+  </MogobaseProvider>
+)
+```
+
+- When `session` changes from one known value to another (a login, a logout, an account switch), every mogobase socket closes and reconnects with the tab's cookies as they are now, and sends its live queries and sync subscription again. The origin's other tabs, which share the cookies, are told over a `BroadcastChannel` and reconnect too. A tab whose own auth state then reports the same session reconnects once more (its own report is authoritative: another tab's may be stale); no other tab does. A tab reporting the session it reported before, after another tab changed it (a silent re-login after another tab's logout), reconnects too.
+- `undefined` means "not known": a loading auth state, ignored whenever it comes, so a refetch or a token refresh that briefly reloads it reconnects nothing. Report `null` when signed out: `session={user?.id}` turns `undefined` on a logout, and that logout is missed.
+- The first known value does not reconnect this tab (its sockets already carry its cookies) unless another tab told it a different one, and it is told to the other tabs: a login that loaded this page changed theirs. So report the real value from the start: `user?.id ?? null` without the loading check reports `null` first, and every other open tab reconnects twice.
+- In development, a provider with `sharedSocket` and no `session` prop warns once in the console. Pass `session={null}` in an app without logins.
+- Outside React (a logout handler that redirects), call `setLiveSession(null)` from `mogobase/runtime` before the redirect.
+- A full page load (`window.location.href = "/login"`) opens fresh sockets anyway.
+- The server still checks every run against the socket's handshake headers, so a session your auth store revoked is refused there. A stateless token (a signed cookie, a JWT) stays valid until it expires, which is why the socket must reconnect.
+- Sync's local store and its checkpoints are not cleared on a session change: after one, the new user would see the previous user's local rows and pull only past the previous user's checkpoint. In sync mode key `dbName` on the user (`` dbName={`app-${user.id}`} ``) and do a full page load on login and logout — `clientDB.connect()` keeps the database it first opened for the page's lifetime.
 
 ## Boot sequence
 
