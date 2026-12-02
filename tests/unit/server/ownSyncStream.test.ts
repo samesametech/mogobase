@@ -3,7 +3,7 @@
 import { EventEmitter } from "events"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ownSyncStream } from "@/server/sync"
-import { backoffDelay } from "@/server/backoff"
+import { backoffDelay } from "@/runtime/backoff"
 
 class Stream extends EventEmitter {
   async close() {}

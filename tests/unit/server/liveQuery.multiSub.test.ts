@@ -590,6 +590,42 @@ describe("many subscriptions: review round F5", () => {
     expect(h.frames("D")[0].success).toBe(true)
   })
 
+  // ws emits the messages of one network chunk in one tick, so a client's unsubscribe and its next
+  // subscribe (a route change) arrive together; the idle slot still counted until a later microtask.
+  it("an idle subscription unsubscribed frees its place at once: a subscribe arriving with the unsubscribe gets in", async () => {
+    const h = harness({ maxSubscriptionsPerSocket: 1 })
+    h.live.handle("s", { type: "query", sid: "A", name: "ms.watch", args: { model: "a" } })
+    await vi.waitFor(() => expect(h.frames("A")).toHaveLength(1))
+    await new Promise((r) => setTimeout(r, 10)) // its run and its watch open settled
+    h.live.handle("s", { type: "unsubscribe", sid: "A" })
+    h.live.handle("s", { type: "query", sid: "B", name: "ms.watch", args: { model: "b" } })
+    await vi.waitFor(() => expect(h.frames("B")).toHaveLength(1))
+    expect(h.frames("B")[0].success).toBe(true)
+  })
+
+  // A replacement waits for a hung run at most turnTimeoutMs, after which the slot's queue settles while
+  // the hung run goes on: uncounted on that queue, the run escaped the cap.
+  it("a removed subscription counts until every run of it ends, not until its queue stops waiting for a hung one", async () => {
+    const h = harness({ maxSubscriptionsPerSocket: 1, turnTimeoutMs: 30 })
+    let release!: () => void
+    gates.set("hung", new Promise<void>((r) => (release = r)))
+    h.live.handle("s", { type: "query", sid: "A", name: "ms.watch", args: { model: "hung" } })
+    await vi.waitFor(() => expect(inFlight).toBe(1))
+    h.live.handle("s", { type: "query", sid: "A", name: "ms.watch", args: { model: "a2" } })
+    await vi.waitFor(() => expect(h.frames("A").some((f) => f.data?.model === "a2")).toBe(true))
+    h.live.handle("s", { type: "unsubscribe", sid: "A" })
+    await new Promise((r) => setTimeout(r, 20))
+    h.live.handle("s", { type: "query", sid: "B", name: "ms.watch", args: { model: "b" } })
+    await vi.waitFor(() => expect(h.frames("B")).toHaveLength(1))
+    expect(h.frames("B")[0]).toMatchObject({ success: false, ended: true }) // the hung run still counts
+    release()
+    await vi.waitFor(() => expect(inFlight).toBe(0))
+    await new Promise((r) => setTimeout(r, 10))
+    h.live.handle("s", { type: "query", sid: "C", name: "ms.watch", args: { model: "c" } })
+    await vi.waitFor(() => expect(h.frames("C")).toHaveLength(1))
+    expect(h.frames("C")[0].success).toBe(true)
+  })
+
   it("maxRerunRows: NaN is its default (1000), not a re-read of the whole collection", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     const h = harness({ maxRerunRows: NaN, debounceMs: NaN, maxWaitMs: NaN })

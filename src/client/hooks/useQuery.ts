@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react"
 import { useMogobase } from "../provider"
 import { runQuery } from "../../runtime"
-import { openResilientWs } from "./wsConnect"
+import { openLive } from "./wsConnect"
 
 function useQuery(name: string, args?: any) {
-  const { online, sync, ready, clientDB } = useMogobase()
+  const { online, sync, ready, clientDB, sharedSocket } = useMogobase()
   const [data, setData] = useState<any>(undefined)
 
   const argsKey = typeof args === "object" ? JSON.stringify(args) : args
@@ -13,16 +13,16 @@ function useQuery(name: string, args?: any) {
     setData(undefined)
     if (argsKey === "skip") return
     if (online && !sync) {
-      const conn = openResilientWs({
-        label: `useQuery(${name})`,
-        subscribeMsg: () => ({ type: "query", name, args }),
-        onMessage: (rs) => {
+      const conn = openLive(
+        { type: "query", name, args },
+        (rs) => {
           if (rs.type === "QueryResult") {
             if (rs.success) setData(rs.data)
             else console.error(rs.error)
           }
         },
-      })
+        sharedSocket
+      )
 
       return () => {
         conn.close()
@@ -65,7 +65,7 @@ function useQuery(name: string, args?: any) {
       for (const s of subs) s.unsubscribe()
       setData(undefined)
     }
-  }, [online, sync, ready, name, argsKey])
+  }, [online, sync, ready, sharedSocket, name, argsKey])
 
   return data
 }

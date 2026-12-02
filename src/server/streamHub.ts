@@ -33,7 +33,7 @@ import { changedPaths, onlyIgnoredPaths, toServerMatch } from "./watchInput"
 import { droppedPath, normalizeFieldList, streamProjection } from "./streamProjection"
 import { isClusterError } from "@/db/clusterError"
 import { filterKey, stableStringify } from "./stableStringify"
-import { backoffDelay, STABLE_LIFE_MS } from "./backoff"
+import { backoffDelay, STABLE_LIFE_MS } from "@/runtime/backoff"
 
 export type StreamHubChangeType = "insert" | "update" | "replace" | "delete"
 
@@ -198,7 +198,7 @@ const projectionKey = (model: string, fields: readonly string[]) => `${model}\u0
 
 const LOGICAL = new Set(["$and", "$or", "$nor"])
 
-/** How many failures in a row before subscribers hear "error". Backoff: see ./backoff. */
+/** How many failures in a row before subscribers hear "error". Backoff: see @/runtime/backoff. */
 const FAILURES_BEFORE_ERROR = 3
 
 /** How many refusals in a row before the hub tests whether MongoDB refuses a projection (probeProjection). */

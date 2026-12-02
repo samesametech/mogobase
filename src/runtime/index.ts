@@ -25,6 +25,9 @@ import {
 import { isServer, isClient } from "./env"
 import { MongoPaging, type PagingParams, type PagingResult } from "./paging"
 import { matches, matchesValue, isSupportedFilter, getPath, deepEqual } from "./filterMatcher"
+import { jitteredDelay } from "./backoff"
+import { openClientSocket, type ClientSocket, type ClientSocketOptions } from "./clientSocket"
+import { setLiveSession } from "./liveSession"
 import type { MongoFilter } from "./filterMatcher"
 
 const PaginationQueryArgs = v.object({
@@ -60,6 +63,9 @@ export {
   isSupportedFilter,
   getPath,
   deepEqual,
+  jitteredDelay,
+  openClientSocket,
+  setLiveSession,
 }
-export type { ModelDef, ModelOptions, PagingParams, PagingResult, MongoFilter }
+export type { ModelDef, ModelOptions, PagingParams, PagingResult, MongoFilter, ClientSocket, ClientSocketOptions }
 export type { ArgsIssue, InvalidArgsError } from "@/server/handlers"

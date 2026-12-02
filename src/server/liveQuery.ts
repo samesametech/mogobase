@@ -34,7 +34,7 @@
 import type { Document } from "mongodb"
 import handlers from "./handlers"
 import { createRefetchScheduler } from "./refetchScheduler"
-import { backoffDelay, STABLE_LIFE_MS } from "./backoff"
+import { backoffDelay, STABLE_LIFE_MS } from "@/runtime/backoff"
 import { copyHeaders } from "./headers"
 
 /** One `ctx.watch(...)` call, resolved by the transport. `key` is equal for equal watches. */
@@ -232,6 +232,10 @@ type Slot = {
   openFailures: Map<string, number>
   /** Its runs, one at a time (see enqueue). */
   queue: Promise<void>
+  /** Its tasks queued or running: a slot removed with none is idle and frees its place at once. */
+  pending: number
+  /** Called when `pending` drops to 0: a removed slot stops counting toward the cap there. */
+  idle?: () => void
   /** The next change-triggered run is the catch-up after a new watch opened (see catchUpAfter). */
   catchUp: boolean
   /** Pending watch retries (see retryWatch); cleared when the subscription ends or is replaced. */
@@ -576,11 +580,15 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
   // One slot's tasks one at a time, in order. Nothing runs for a socket that has closed, or for
   // an unsubscribed slot: its answers would go nowhere, and its handlers still read the database.
   const enqueue = (s: Socket, slot: Slot, task: () => Promise<void>): Promise<void> => {
+    slot.pending++
     slot.queue = slot.queue
       .then(async () => {
         if (!s.closed && !slot.ended) await task()
       })
       .catch((err) => console.warn("[mogobase/live] run failed:", err))
+      .then(() => {
+        if (--slot.pending === 0) slot.idle?.()
+      })
     return slot.queue
   }
 
@@ -641,6 +649,7 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
       openFailures: new Map(),
       queue: s.tails.get(key) ?? Promise.resolve(),
       catchUp: false,
+      pending: 0,
       retryTimers: new Set(),
       openedAt: new Map(),
       specs: new Map(),
@@ -663,7 +672,9 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
     slot.sub = undefined
     if (s.slots.get(slot.key) === slot) {
       s.slots.delete(slot.key)
-      if (!s.closed) {
+      // Counted only while it has work: uncounted in the queue's `then`, an idle slot held its place until a
+      // later microtask, refusing a subscribe that arrived in the same network chunk as the unsubscribe.
+      if (!s.closed && slot.pending > 0) {
         s.lingering++
         let counted = true
         const uncount = () => {
@@ -674,7 +685,8 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
         }
         const limit = setTimeout(uncount, LINGER_LIMIT_MS)
         limit.unref?.()
-        void slot.queue.then(uncount)
+        // On `pending`, not the queue: a replacement's queue stops waiting for a hung run (waitAtMost) while it runs.
+        slot.idle = uncount
       }
       // An unsubscribed slot sends nothing more, so the sid's next subscription need not wait for
       // its run (a remount re-subscribing at once waited up to a cold stream's 10 s start).

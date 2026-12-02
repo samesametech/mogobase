@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useMogobase } from "../provider"
 import { runQuery } from "../../runtime"
-import { openResilientWs, type ResilientWs } from "./wsConnect"
+import { openLive, type LiveConnection } from "./wsConnect"
 
 const mergeArray = (arr1: any[], arr2: any[], key: string, insert: boolean = false) => {
   const result = [...arr1]
@@ -25,7 +25,7 @@ type PaginationData = {
 }
 
 function usePaginatedQuery(name: string, args?: any, paginationData: PaginationData = { pageSize: 10 }) {
-  const { online, sync, ready, clientDB } = useMogobase()
+  const { online, sync, ready, clientDB, sharedSocket } = useMogobase()
   const [data, setData] = useState<any[]>([])
   // True before the effect below opens the transport: `results` is [] on the first render
   // either way, and a table told "not loading" there flashes its empty state for a frame.
@@ -33,23 +33,17 @@ function usePaginatedQuery(name: string, args?: any, paginationData: PaginationD
   const [hasNext, setHasNext] = useState<boolean>(false)
   const [hasPrevious, setHasPrevious] = useState<boolean>(false)
 
-  const conn = useRef<ResilientWs | null>(null)
+  const conn = useRef<LiveConnection | null>(null)
   const sortAscending = paginationData.sortAscending ?? true
 
   const argsKey = typeof args === "object" ? JSON.stringify(args) : args
 
   const sendLoadNext = useCallback(() => {
-    const socket = conn.current?.socket
-    if (socket?.readyState !== WebSocket.OPEN) return
-    setLoading(true)
-    socket.send(JSON.stringify({ type: "paginated-query-load-next" }))
+    if (conn.current?.send({ type: "paginated-query-load-next" })) setLoading(true)
   }, [])
 
   const sendLoadPrevious = useCallback(() => {
-    const socket = conn.current?.socket
-    if (socket?.readyState !== WebSocket.OPEN) return
-    setLoading(true)
-    socket.send(JSON.stringify({ type: "paginated-query-load-previous" }))
+    if (conn.current?.send({ type: "paginated-query-load-previous" })) setLoading(true)
   }, [])
 
   // --- Offline path state ---
@@ -66,11 +60,10 @@ function usePaginatedQuery(name: string, args?: any, paginationData: PaginationD
     }
     if (online && !sync) {
       setLoading(true)
-      const connLocal = openResilientWs({
-        label: `usePaginatedQuery(${name})`,
+      const connLocal = openLive(
         // A reconnect rebuilds the server-side sub from scratch, so the result that
         // follows is page one again — pages loaded past it collapse until re-paged.
-        subscribeMsg: () => ({
+        {
           type: "paginated-query",
           name,
           args: {
@@ -81,8 +74,8 @@ function usePaginatedQuery(name: string, args?: any, paginationData: PaginationD
               sortCaseInsensitive: paginationData.sortCaseInsensitive ?? false,
             },
           },
-        }),
-        onMessage: (rs) => {
+        },
+        (rs) => {
           if (rs.type === "PaginatedQueryResult") {
             setLoading(false)
             if (rs.success) {
@@ -113,7 +106,8 @@ function usePaginatedQuery(name: string, args?: any, paginationData: PaginationD
             }
           }
         },
-      })
+        sharedSocket
+      )
       conn.current = connLocal
 
       return () => {
@@ -190,7 +184,7 @@ function usePaginatedQuery(name: string, args?: any, paginationData: PaginationD
       setHasPrevious(false)
       setLoading(false)
     }
-  }, [online, sync, ready, name, argsKey, paginationData.pageSize, sortAscending, paginationData.sortCaseInsensitive])
+  }, [online, sync, ready, sharedSocket, name, argsKey, paginationData.pageSize, sortAscending, paginationData.sortCaseInsensitive])
 
   const loadNext = useCallback(() => {
     if (!online || sync) {

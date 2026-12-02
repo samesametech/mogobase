@@ -5,6 +5,7 @@
 import * as React from "react"
 
 import type { SyncHandle, SyncOptions } from "./sync-types"
+import { setLiveSession } from "../runtime/liveSession"
 
 export type { SyncHandle, SyncOptions } from "./sync-types"
 
@@ -30,6 +31,8 @@ export type MogobaseContextValue = {
   sync: boolean
   ready: boolean
   clientDB: MogobaseClientDB | null
+  // Optional, so a context built by hand (a test, a wrapper) still type-checks; undefined is the default, off.
+  sharedSocket?: boolean
 }
 
 export const MogobaseContext = React.createContext<MogobaseContextValue | null>(null)
@@ -59,11 +62,39 @@ export type MogobaseProviderProps = {
   // reference) — it's part of the boot effect's dep array.
   sync?: boolean
   syncOptions?: SyncOptions
+  // Who is signed in: a user or session id, null when signed out, undefined while not known. A socket
+  // keeps its handshake's cookies, so a change reconnects every mogobase socket, in every tab.
+  session?: string | number | null
+  // true: a tab's live queries share one socket (4.2.0; pass `session` with it). Default: a socket per live query.
+  sharedSocket?: boolean
   children?: React.ReactNode
 }
 
+let warnedSession = false
+
+// Bundlers replace `process.env.NODE_ENV` in the source; left as is with no `process`, it stays quiet.
+function production(): boolean {
+  try {
+    return process.env.NODE_ENV === "production"
+  } catch {
+    return true
+  }
+}
+
+/** The development warning for a shared tab socket (it outlives screens) with no `session` to reconnect it on a logout. */
+export function missingSessionWarning(p: { online: boolean; sync?: boolean; sharedSocket?: boolean; hasSession: boolean }): string | undefined {
+  // In sync mode the hooks read the client DB: there is no live-query socket to share.
+  if (!p.online || p.sync || p.hasSession || p.sharedSocket !== true) return undefined
+  return (
+    "[mogobase] With sharedSocket, a tab's live queries share one WebSocket, which outlives screens and keeps its handshake's cookies: " +
+    "pass <MogobaseProvider session={loading ? undefined : (user?.id ?? null)}> so a logout or a login reconnects it " +
+    "(session={null} in an app without logins). " +
+    "See mogobase://guide/provider."
+  )
+}
+
 export function MogobaseProvider(props: MogobaseProviderProps): React.ReactElement {
-  const { online, handlers, dbName, clientDB, sync, syncOptions, children } = props
+  const { online, handlers, dbName, clientDB, sync, syncOptions, session, sharedSocket = false, children } = props
   const useClientDB = !online || (online && !!sync)
   const [ready, setReady] = React.useState<boolean>(useClientDB ? false : true)
   const [resolvedDB, setResolvedDB] = React.useState<MogobaseClientDB | null>(null)
@@ -124,9 +155,20 @@ export function MogobaseProvider(props: MogobaseProviderProps): React.ReactEleme
     }
   }, [online, sync, handlers, dbName, clientDB, syncOptions, useClientDB])
 
+  React.useEffect(() => setLiveSession(session), [session])
+
+  const hasSession = "session" in props
+  React.useEffect(() => {
+    if (warnedSession || production()) return
+    const warning = missingSessionWarning({ online, sync, sharedSocket, hasSession })
+    if (!warning) return
+    warnedSession = true
+    console.warn(warning)
+  }, [online, sync, sharedSocket, hasSession])
+
   const value = React.useMemo<MogobaseContextValue>(
-    () => ({ online, sync: !!sync, ready, clientDB: resolvedDB }),
-    [online, sync, ready, resolvedDB]
+    () => ({ online, sync: !!sync, ready, clientDB: resolvedDB, sharedSocket }),
+    [online, sync, ready, resolvedDB, sharedSocket]
   )
 
   return React.createElement(MogobaseContext.Provider, { value }, children)

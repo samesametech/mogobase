@@ -17,6 +17,8 @@ import type {
   SyncPullResult,
   SyncPushResult,
 } from "@/client/sync-types"
+import { SYNC_RECONNECT_MAX_MS } from "@/client/sync-types"
+import { openClientSocket, type ClientSocket } from "@/runtime/clientSocket"
 
 type PendingPull = {
   resolve: (rs: { documents: SyncDoc[]; checkpoint: number | null }) => void
@@ -65,118 +67,87 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
     }
   }
 
-  let cancelled = false
-  let ws: WebSocket | null = null
-  let reconnectTimer: any = null
+  let conn: ClientSocket | null = null
+  // Dropped for a session change and its successor not open yet: a request failing meanwhile is no error.
+  let reconnecting = false
   const replications: any[] = []
 
-  function connectWs() {
-    if (cancelled) return
+  async function onOpen(send: (msg: object) => boolean) {
+    let extraHeaders: Record<string, string> | undefined
     try {
-      ws = new WebSocket(wsUrl)
+      if (options.getAuth) extraHeaders = await options.getAuth()
     } catch (err) {
-      console.warn("[mogobase/sync] WebSocket constructor failed:", err)
-      setStatus("error")
-      scheduleReconnect()
+      console.warn("[mogobase/sync] getAuth failed:", err)
+    }
+    // A socket replaced while getAuth ran sends nothing: its successor subscribes and resyncs for itself.
+    if (!send({ type: "sync-subscribe", models: targetModels, headers: extraHeaders })) return
+    reconnecting = false
+    setStatus("live")
+    // Trigger an initial resync so RxDB pulls any data available since the
+    // last persisted checkpoint.
+    for (const m of targetModels) {
+      subjects.get(m)?.next("RESYNC")
+    }
+  }
+
+  function onMessage(msg: any) {
+    if (!msg || typeof msg !== "object") return
+
+    if (msg.type === "sync-stream") {
+      const subj = subjects.get(msg.model)
+      if (subj) subj.next("RESYNC")
       return
     }
 
-    ws.onopen = async () => {
-      setStatus("live")
-      let extraHeaders: Record<string, string> | undefined
-      try {
-        if (options.getAuth) extraHeaders = await options.getAuth()
-      } catch (err) {
-        console.warn("[mogobase/sync] getAuth failed:", err)
+    if (msg.type === "SyncPullResult") {
+      const r = msg as SyncPullResult & { error?: string }
+      const queue = pendingPulls.get(r.model)
+      const next = queue?.shift()
+      if (!next) return
+      if ((msg as any).success === false || (msg as any).error) {
+        next.reject(new Error((msg as any).error || "sync-pull failed"))
+      } else {
+        next.resolve({ documents: r.documents || [], checkpoint: r.checkpoint ?? null })
       }
-      const sub = { type: "sync-subscribe", models: targetModels, headers: extraHeaders }
-      ws?.send(JSON.stringify(sub))
-      // Trigger an initial resync so RxDB pulls any data available since the
-      // last persisted checkpoint.
-      for (const m of targetModels) {
-        subjects.get(m)?.next("RESYNC")
-      }
+      return
     }
 
-    ws.onmessage = (ev) => {
-      let msg: any
-      try {
-        msg = JSON.parse(typeof ev.data === "string" ? ev.data : ev.data?.toString?.() || "")
-      } catch {
-        return
+    if (msg.type === "SyncPushResult") {
+      const r = msg as SyncPushResult & { error?: string }
+      const queue = pendingPushes.get(r.model)
+      const next = queue?.shift()
+      if (!next) return
+      if ((msg as any).success === false || (msg as any).error) {
+        next.reject(new Error((msg as any).error || "sync-push failed"))
+      } else {
+        next.resolve({ conflicts: r.conflicts || [] })
       }
-      if (!msg || typeof msg !== "object") return
-
-      if (msg.type === "sync-stream") {
-        const subj = subjects.get(msg.model)
-        if (subj) subj.next("RESYNC")
-        return
-      }
-
-      if (msg.type === "SyncPullResult") {
-        const r = msg as SyncPullResult & { error?: string }
-        const queue = pendingPulls.get(r.model)
-        const next = queue?.shift()
-        if (!next) return
-        if ((msg as any).success === false || (msg as any).error) {
-          next.reject(new Error((msg as any).error || "sync-pull failed"))
-        } else {
-          next.resolve({ documents: r.documents || [], checkpoint: r.checkpoint ?? null })
-        }
-        return
-      }
-
-      if (msg.type === "SyncPushResult") {
-        const r = msg as SyncPushResult & { error?: string }
-        const queue = pendingPushes.get(r.model)
-        const next = queue?.shift()
-        if (!next) return
-        if ((msg as any).success === false || (msg as any).error) {
-          next.reject(new Error((msg as any).error || "sync-push failed"))
-        } else {
-          next.resolve({ conflicts: r.conflicts || [] })
-        }
-        return
-      }
-    }
-
-    ws.onclose = () => {
-      ws = null
-      // Drop pending — replication retries will re-issue them.
-      for (const queue of pendingPulls.values()) {
-        for (const p of queue) p.reject(new Error("WebSocket closed"))
-        queue.length = 0
-      }
-      for (const queue of pendingPushes.values()) {
-        for (const p of queue) p.reject(new Error("WebSocket closed"))
-        queue.length = 0
-      }
-      // Trigger RxDB to resync once connection is restored.
-      for (const m of targetModels) {
-        subjects.get(m)?.next("RESYNC")
-      }
-      setStatus("error")
-      scheduleReconnect()
-    }
-
-    ws.onerror = () => {
-      // onclose follows; status flip happens there.
+      return
     }
   }
 
-  function scheduleReconnect() {
-    if (cancelled) return
-    if (reconnectTimer) return
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null
-      connectWs()
-    }, 3000)
+  function onDown(why: "closed" | "session") {
+    // Drop pending — replication retries will re-issue them.
+    for (const queue of pendingPulls.values()) {
+      for (const p of queue) p.reject(new Error("WebSocket closed"))
+      queue.length = 0
+    }
+    for (const queue of pendingPushes.values()) {
+      for (const p of queue) p.reject(new Error("WebSocket closed"))
+      queue.length = 0
+    }
+    // A reconnect for a session change is no failure: the new socket resyncs once open.
+    reconnecting = why === "session"
+    if (reconnecting) return setStatus("idle")
+    // Trigger RxDB to resync once connection is restored.
+    for (const m of targetModels) {
+      subjects.get(m)?.next("RESYNC")
+    }
+    setStatus("error")
   }
 
   function sendOrThrow(payload: any): boolean {
-    if (!ws || ws.readyState !== 1) return false
-    ws.send(JSON.stringify(payload))
-    return true
+    return conn?.send(payload) ?? false
   }
 
   function awaitPull(model: string): Promise<{ documents: SyncDoc[]; checkpoint: number | null }> {
@@ -229,7 +200,7 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
             // its checkpoint as if the pull had succeeded.
             const q = pendingPulls.get(model)
             if (q?.length) q.pop()
-            setStatus("error")
+            setStatus(reconnecting ? "idle" : "error")
             throw new Error("sync-pull: WebSocket not open")
           }
           const rs = await pending
@@ -260,7 +231,7 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
             // dirty and retries after retryTime.
             const q = pendingPushes.get(model)
             if (q?.length) q.pop()
-            setStatus("error")
+            setStatus(reconnecting ? "idle" : "error")
             throw new Error("sync-push: WebSocket not open")
           }
           const rs = await pending
@@ -281,16 +252,13 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
     replications.push(replication)
   }
 
-  connectWs()
+  conn = openClientSocket({ url: () => wsUrl, label: "sync", onOpen, onMessage, onDown, maxWaitMs: SYNC_RECONNECT_MAX_MS })
 
   const handle: SyncHandle = {
     get status() {
       return status
     },
     async cancel() {
-      cancelled = true
-      if (reconnectTimer) clearTimeout(reconnectTimer)
-      reconnectTimer = null
       // Reject any pending pull/push waiters so their resolvers don't pin
       // RxDB's replication state and so the caller's await chain unwinds.
       // The ws.onclose handler also drains these, but if cancel() runs while
@@ -306,8 +274,8 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
         queue.length = 0
       }
       pendingPushes.clear()
-      try { ws?.close() } catch {}
-      ws = null
+      conn?.close()
+      conn = null
       for (const r of replications) {
         try { await r.cancel() } catch {}
       }

@@ -19,6 +19,8 @@ import type {
   SyncOptions,
   SyncStatus,
 } from "@/client/sync-types"
+import { SYNC_RECONNECT_MAX_MS } from "@/client/sync-types"
+import { openClientSocket, type ClientSocket } from "@/runtime/clientSocket"
 
 type PullResp = { documents: SyncDoc[]; checkpoint: number | null }
 type PushResp = { conflicts: SyncDoc[] }
@@ -69,8 +71,9 @@ export async function startWatermelonSync(
   for (const m of targetModels) checkpoints.set(m, null)
 
   let cancelled = false
-  let ws: WebSocket | null = null
-  let reconnectTimer: any = null
+  let conn: ClientSocket | null = null
+  // Dropped for a session change and its successor not open yet: a cycle failing meanwhile is no error.
+  let reconnecting = false
   let runningPromise: Promise<void> | null = null
   let pendingTrigger = false
   // Set true while synchronize() is mid-flight so the local-change observer
@@ -101,9 +104,7 @@ export async function startWatermelonSync(
   }
 
   function sendOrFail(payload: any): boolean {
-    if (!ws || ws.readyState !== 1) return false
-    ws.send(JSON.stringify(payload))
-    return true
+    return conn?.send(payload) ?? false
   }
 
   async function wsPull(model: string, checkpoint: number | null): Promise<PullResp> {
@@ -226,7 +227,7 @@ export async function startWatermelonSync(
         setStatus("live")
       } catch (err) {
         console.warn("[mogobase/sync] watermelon synchronize failed:", err)
-        setStatus("error")
+        setStatus(reconnecting ? "idle" : "error")
       } finally {
         inSyncCycle = false
         runningPromise = null
@@ -253,92 +254,62 @@ export async function startWatermelonSync(
     }
   }
 
-  function connectWs() {
-    if (cancelled) return
+  async function onOpen(send: (msg: object) => boolean) {
+    let extraHeaders: Record<string, string> | undefined
     try {
-      ws = new WebSocket(wsUrl)
+      if (options.getAuth) extraHeaders = await options.getAuth()
     } catch (err) {
-      console.warn("[mogobase/sync] WebSocket constructor failed:", err)
-      setStatus("error")
-      scheduleReconnect()
+      console.warn("[mogobase/sync] getAuth failed:", err)
+    }
+    // A socket replaced while getAuth ran sends nothing: its successor subscribes and syncs for itself.
+    if (!send({ type: "sync-subscribe", models: targetModels, headers: extraHeaders })) return
+    reconnecting = false
+    setStatus("live")
+    runSync().catch(() => {})
+  }
+
+  function onMessage(msg: any) {
+    if (!msg || typeof msg !== "object") return
+    if (msg.type === "sync-stream") {
+      runSync().catch(() => {})
       return
     }
-
-    ws.onopen = async () => {
-      setStatus("live")
-      let extraHeaders: Record<string, string> | undefined
-      try {
-        if (options.getAuth) extraHeaders = await options.getAuth()
-      } catch (err) {
-        console.warn("[mogobase/sync] getAuth failed:", err)
+    if (msg.type === "SyncPullResult") {
+      const queue = pullPending.get(msg.model)
+      const errs = pullErrors.get(msg.model)
+      const next = queue?.shift()
+      const nextErr = errs?.shift()
+      if (!next) return
+      if (msg.success === false || msg.error) {
+        nextErr?.(new Error(msg.error || "sync-pull failed"))
+      } else {
+        next({ documents: msg.documents || [], checkpoint: msg.checkpoint ?? null })
       }
-      ws?.send(
-        JSON.stringify({ type: "sync-subscribe", models: targetModels, headers: extraHeaders })
-      )
-      runSync().catch(() => {})
+      return
     }
-
-    ws.onmessage = (ev) => {
-      let msg: any
-      try {
-        msg = JSON.parse(typeof ev.data === "string" ? ev.data : ev.data?.toString?.() || "")
-      } catch {
-        return
+    if (msg.type === "SyncPushResult") {
+      const queue = pushPending.get(msg.model)
+      const errs = pushErrors.get(msg.model)
+      const next = queue?.shift()
+      const nextErr = errs?.shift()
+      if (!next) return
+      if (msg.success === false || msg.error) {
+        nextErr?.(new Error(msg.error || "sync-push failed"))
+      } else {
+        next({ conflicts: msg.conflicts || [] })
       }
-      if (!msg || typeof msg !== "object") return
-      if (msg.type === "sync-stream") {
-        runSync().catch(() => {})
-        return
-      }
-      if (msg.type === "SyncPullResult") {
-        const queue = pullPending.get(msg.model)
-        const errs = pullErrors.get(msg.model)
-        const next = queue?.shift()
-        const nextErr = errs?.shift()
-        if (!next) return
-        if (msg.success === false || msg.error) {
-          nextErr?.(new Error(msg.error || "sync-pull failed"))
-        } else {
-          next({ documents: msg.documents || [], checkpoint: msg.checkpoint ?? null })
-        }
-        return
-      }
-      if (msg.type === "SyncPushResult") {
-        const queue = pushPending.get(msg.model)
-        const errs = pushErrors.get(msg.model)
-        const next = queue?.shift()
-        const nextErr = errs?.shift()
-        if (!next) return
-        if (msg.success === false || msg.error) {
-          nextErr?.(new Error(msg.error || "sync-push failed"))
-        } else {
-          next({ conflicts: msg.conflicts || [] })
-        }
-        return
-      }
-    }
-
-    ws.onclose = () => {
-      ws = null
-      rejectPending()
-      setStatus("error")
-      scheduleReconnect()
-    }
-    ws.onerror = () => {
-      // onclose follows.
+      return
     }
   }
 
-  function scheduleReconnect() {
-    if (cancelled) return
-    if (reconnectTimer) return
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null
-      connectWs()
-    }, 3000)
+  function onDown(why: "closed" | "session") {
+    // Set first: the cycle the rejections fail reads it in its catch.
+    reconnecting = why === "session"
+    rejectPending()
+    setStatus(reconnecting ? "idle" : "error")
   }
 
-  connectWs()
+  conn = openClientSocket({ url: () => wsUrl, label: "sync", onOpen, onMessage, onDown, maxWaitMs: SYNC_RECONNECT_MAX_MS })
 
   // Watch for local writes (user mutations) so we trigger a sync push
   // immediately rather than waiting for a server-side change-stream tick.
@@ -366,15 +337,13 @@ export async function startWatermelonSync(
     async cancel() {
       cancelled = true
       pendingTrigger = false
-      if (reconnectTimer) clearTimeout(reconnectTimer)
-      reconnectTimer = null
       try { localSub?.unsubscribe() } catch {}
       localSub = null
       // Reject pending pulls/pushes before closing ws, in case onclose isn't
       // fired synchronously by ws.close() — keeps caller awaits from hanging.
       rejectPending()
-      try { ws?.close() } catch {}
-      ws = null
+      conn?.close()
+      conn = null
       setStatus("idle")
       statusSubs.clear()
     },

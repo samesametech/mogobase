@@ -20,7 +20,9 @@ import { type ChangeStream, Collection } from "mongodb"
 import { cleanCollections, connectTestMongo, getTestMongoUri } from "../helpers/mongo"
 import DB from "@/db"
 import { defineModel } from "@/runtime/models"
+import { setLiveSession } from "@/runtime/liveSession"
 import { attachMogobaseWebSocket } from "@/server/attachWs"
+import type { SyncHandle } from "@/client/sync-types"
 
 const RX_MODEL = "zero_config_rx"
 const WM_MODEL = "zero_config_wm"
@@ -76,7 +78,7 @@ const restartServer = async () => {
   wss = attachMogobaseWebSocket(server)
 }
 
-async function proveReconnects(model: string, has: (id: string) => Promise<boolean>) {
+async function proveReconnects(model: string, has: (id: string) => Promise<boolean>, handle: SyncHandle) {
   const arrives = (id: string) => vi.waitFor(async () => expect(await has(id)).toBe(true), { timeout: 15_000, interval: 200 })
   await write(model, "live-1")
   await arrives("live-1") // syncing, live
@@ -98,6 +100,19 @@ async function proveReconnects(model: string, has: (id: string) => Promise<boole
   await arrives("while-stream-down") // reopened by the server, which made the client pull
   await write(model, "after-stream-reopen")
   await arrives("after-stream-reopen")
+
+  // A session change (a logout, a login) reconnects the sync socket at once, with the tab's cookies now.
+  setLiveSession(`${model}-before`)
+  await new Promise((r) => setTimeout(r, 500))
+  const before = new Set(wss.clients)
+  const statuses: string[] = []
+  const off = handle.onStatusChange((s) => statuses.push(s))
+  setLiveSession(`${model}-after`)
+  await vi.waitFor(() => expect([...wss.clients].some((c) => !before.has(c))).toBe(true), { timeout: 2_000 })
+  await write(model, "after-session-change")
+  await arrives("after-session-change")
+  off()
+  expect(statuses).not.toContain("error") // a deliberate reconnect is not a sync failure
 }
 
 describe("sync with no configuration (owner requirement, 4.0.0)", () => {
@@ -105,9 +120,9 @@ describe("sync with no configuration (owner requirement, 4.0.0)", () => {
     const { default: clientDB } = await import("@/client/db/rxdb")
     await clientDB.connect(`zero_config_rx_${Date.now()}`)
     await clientDB.defineModel(RX_MODEL)
-    await clientDB.startSync() // no options
+    const handle = await clientDB.startSync() // no options
     try {
-      await proveReconnects(RX_MODEL, async (id) => !!(await clientDB.model(RX_MODEL).findOne({ _id: id })))
+      await proveReconnects(RX_MODEL, async (id) => !!(await clientDB.model(RX_MODEL).findOne({ _id: id })), handle)
     } finally {
       await clientDB.stopSync()
       await clientDB.disconnect()
@@ -118,9 +133,9 @@ describe("sync with no configuration (owner requirement, 4.0.0)", () => {
     const { default: clientDB } = await import("@/client/db/watermelon")
     await clientDB.connect(`zero_config_wm_${Date.now()}`)
     await clientDB.defineModel(WM_MODEL)
-    await clientDB.startSync() // no options
+    const handle = await clientDB.startSync() // no options
     try {
-      await proveReconnects(WM_MODEL, async (id) => !!(await clientDB.model(WM_MODEL).findOne({ _id: id })))
+      await proveReconnects(WM_MODEL, async (id) => !!(await clientDB.model(WM_MODEL).findOne({ _id: id })), handle)
     } finally {
       await clientDB.destroy?.()
     }

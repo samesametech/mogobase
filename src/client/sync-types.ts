@@ -79,3 +79,6 @@ export type SyncHandle = {
   cancel: () => Promise<void>
   onStatusChange: (cb: (s: SyncStatus) => void) => () => void
 }
+
+/** The longest wait between the sync engines' reconnect attempts: 4.1 retried every 3 s, and a sync app should not wait longer. */
+export const SYNC_RECONNECT_MAX_MS = 3_000
