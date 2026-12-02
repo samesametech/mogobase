@@ -10,28 +10,29 @@ Follow this workflow:
    - If \`server.ts\`, \`api/handlers/route.ts\`, hooks, or \`./mogobase/\` are missing, propose running the \`mogobase_install\` tool and ask me before running it.
    - Add or update \`package.json\` scripts (\`dev\`: \`tsx server.ts\`, \`start\`: \`NODE_ENV=production tsx server.ts\`).
    - Add missing env vars (\`MONGO_URI\`, \`MONGO_DB\`) to \`.env.local\` (ask me for values if you don't know them).
-   - Create or edit a client component that renders \`<MogobaseProvider>\` and mount it in \`app/layout.tsx\`.
+   - Create or edit a client component that renders \`<MogobaseProvider>\` and mount it in \`app/layout.tsx\`. If the app has logins, pass \`session\` (the signed-in user's id, \`null\` when signed out, \`undefined\` while the auth state loads; \`mogobase://guide/provider\`, "Signing in and out").
 4. If I ask for a handler or model, read the matching guide (\`mogobase://guide/handlers\`, \`mogobase://guide/models\`) before writing code.
 5. Before setting any mogobase option (attachMogobaseWebSocket's, defineModel's, the sync engine's), read \`mogobase://guide/configuration\`: it lists every default and how to choose values for this project's shape — propose the few that should differ, with the reason.
 6. Always import handler code from \`"mogobase/runtime"\` — never \`"mogobase/server"\`.
 
 Start by calling \`mogobase_check_setup\`.`
 
-const UPGRADE_PROMPT = `I want to upgrade mogobase in this app to the version now installed (or to the latest major).
+const UPGRADE_PROMPT = `I want to upgrade mogobase in this app to the version now installed (or to the latest release).
 
 Follow this workflow:
 
-1. Read the \`mogobase://guide/upgrading\` resource to the end before changing anything. It lists every breaking change, each with a search to find it in this app, the fix, and how to check it.
-2. Check the installed version (\`node -p "require('mogobase/package.json').version"\`) and the MongoDB server version (4.0.0 needs 4.2 or newer).
+1. Read the \`mogobase://guide/upgrading\` resource to the end before changing anything. Per release it lists every breaking change, each with a search to find it in this app, the fix, and how to check it, and, for a minor release, optional adoption steps.
+2. Check the installed version (\`node -p "require('mogobase/package.json').version"\`) and the MongoDB server version (4.0.0 and later need 4.2 or newer). Follow every section between the app's old version and the installed one.
 3. Do NOT run \`mogobase_install\` or \`npx mogobase install\` to refresh templates: it overwrites hooks, routes and server.ts that this app may have customised. Apply the guide's edits by hand.
 4. For each change in the guide, run its "Find" search. When nothing matches, note that the change does not apply. When something matches, apply its "Fix" and show me the diff.
-5. Read \`mogobase://guide/configuration\` and propose the options whose defaults do not fit this app, with the reason for each. Do not change them without asking me.
-6. Run the type check and the tests, start the server, and read the log for the warnings the guide lists.
-7. Report back:
+5. Do not apply optional adoption steps (for example 4.2.0's one socket per tab and \`session\`) unasked: propose the ones that fit this app, with the reason.
+6. Read \`mogobase://guide/configuration\` and propose the options whose defaults do not fit this app, with the reason for each. Do not change them without asking me.
+7. Run the type check and the tests, start the server, and read the log for the warnings the guide lists.
+8. Report back:
    - which changes applied, and what you changed for each;
    - which did not apply;
    - any warnings left in the log;
-   - the options you propose.`
+   - the optional steps and the options you propose.`
 
 export function registerPrompts(server: McpServer) {
   server.registerPrompt(
@@ -39,7 +40,7 @@ export function registerPrompts(server: McpServer) {
     {
       title: "Upgrade mogobase in this project",
       description:
-        "Walks the assistant through a major upgrade: read the upgrading guide, find each breaking change in the app, fix it, check the log, propose options.",
+        "Walks the assistant through an upgrade: read the upgrading guide, find and fix each breaking change in the app, check the log, propose the optional adoption steps and options.",
     },
     () => ({
       messages: [

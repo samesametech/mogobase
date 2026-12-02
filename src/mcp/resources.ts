@@ -10,8 +10,8 @@ const GUIDES: Guide[] = [
   { slug: "setup", title: "Setup", description: "Step-by-step install and wire-up for a Next.js App Router project." },
   { slug: "handlers", title: "Handlers", description: "query, mutation, internalQuery, internalMutation — args, ctx, conventions." },
   { slug: "models", title: "Models & Schemas", description: "defineModel, zod schemas, indexes, ObjectId, DataLoader, buildFilters." },
-  { slug: "hooks", title: "React Hooks", description: "useQuery, useMutation, usePaginatedQuery — usage and transport model." },
-  { slug: "provider", title: "MogobaseProvider", description: "Wrapping the app, online/offline flag, handlers loader, boot sequence." },
+  { slug: "hooks", title: "React Hooks", description: "useQuery, useMutation, usePaginatedQuery — usage, transport model, sockets and reconnects (one per tab with sharedSocket)." },
+  { slug: "provider", title: "MogobaseProvider", description: "Wrapping the app, online/offline flag, handlers loader, boot sequence, signing in and out (session, sharedSocket)." },
   { slug: "offline-backends", title: "Offline Backends", description: "RxDB vs WatermelonDB — when to pick each, caveats, interface." },
   { slug: "sync", title: "Sync Mode (Local-First)", description: "Enabling sync, wire protocol, updatedAt semantics, conflict resolution, limitations." },
   { slug: "troubleshooting", title: "Troubleshooting", description: "Common errors: WS not connecting, handlers not registering, offline gotchas." },
@@ -21,7 +21,8 @@ const GUIDES: Guide[] = [
   {
     slug: "upgrading",
     title: "Upgrading mogobase",
-    description: "Every breaking change between major versions (3.x → 4.0.0): how to find it in an app, the fix, and the log lines to check.",
+    description:
+      "What changes in each release: every breaking change of a major (3.x → 4.0.0) and the optional adoption steps of a minor (4.1.0 → 4.2.0), each with how to find it in an app, the fix or adoption, and what to check.",
   },
 ]
 

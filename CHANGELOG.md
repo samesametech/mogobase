@@ -1,5 +1,25 @@
 # Changelog
 
+## 4.2.0
+
+### Added
+
+- **`<MogobaseProvider sharedSocket>`: one WebSocket per tab for the bundled live-query hooks (opt-in).** With it, `useQuery` and `usePaginatedQuery` subscribe each live query as a `sid` on the tab's one socket (the 4.0.0 protocol) instead of opening a socket each: browsers open sockets to a host one at a time, so a page's live queries queued their handshakes. The socket opens with the first live query and closes 5 s after the last. A tab's live queries then count together toward the server's `maxSubscriptionsPerSocket` (default 32); past it a live query waits and retries (at most every 4 s, at once when another of the tab's live queries frees a place), with a console warning, instead of failing. The other per-socket limits cover the tab too: `maxConcurrentRunsPerSocket` (4) runs at once, and the 1 MiB backpressure holds every live query's re-runs while one large frame drains. A tick's unsubscribes go out before its subscribes, and a live query unmounted and mounted again in one tick (React Strict Mode, a route change between screens sharing it) keeps its `sid` and is asked again on it. Without the prop, nothing changes: a socket per live query, as in 4.1. Upgrading guide: "4.1.0 → 4.2.0".
+- **`<MogobaseProvider session={…}>`, or `setLiveSession(…)` from `mogobase/runtime`: who is signed in.** A socket keeps the cookies of its handshake, so a socket that outlives a logout and a login without a page load (the shared tab socket above, the sync engines' socket, a live query kept mounted) runs as the previous login. When the session changes from one known value to another, every mogobase socket (the hooks' and both sync engines') reconnects at once with the tab's current cookies, in every tab of the origin (`BroadcastChannel`). `undefined` means "not known" (a loading auth state) and is ignored; report `null` when signed out. A tab's own change always reconnects it; another tab's reconnects it unless it already heard that value. The first known value does not reconnect its own tab (unless another tab told it a different one) but is told to the others (a login that loaded the page). A development build warns once when `sharedSocket` is on with no `session` prop. Without the prop, nothing changes.
+- `mogobase/runtime` exports `setLiveSession`, `openClientSocket` (the reconnect rules below, for an app's own client), `jitteredDelay` and the `ClientSocket` / `ClientSocketOptions` types.
+
+### Changed
+
+- **Steadier reconnects, one rule for every client socket** (`openClientSocket`). Each wait is random between half and all of 1 s doubling to 30 s, so tabs a deploy dropped together come back apart (before: the hooks doubled from 1 s with no jitter); the sync engines' waits stay within 3 s, as their fixed 3 s did. Failures are forgotten only once a socket stayed up 10 s (before: on open, so a server that accepted and dropped at once was retried every second). While the browser reports offline, only the longest wait (`navigator.onLine` can be wrong); a tab coming back online reconnects at once, and one coming back into view too (at most once a second). Nothing to change in an app; only a test that waits a fixed reconnect delay may need to wait for the outcome instead.
+
+### Fixed
+
+- An unsubscribed live query with no run going frees its place on the socket at once. It held it until a later microtask, and `ws` delivers the messages of one network chunk in one tick, so at `maxSubscriptionsPerSocket` a `query` sent with an `unsubscribe` (a client's route change) was refused. One whose handler or watch opens still run keeps its place until they end, at most 15 s, as before.
+- A removed live query whose run hung stopped counting toward `maxSubscriptionsPerSocket` once a replacement of it stopped waiting for that run (`turnTimeoutMs`), while the run went on; it now counts until its last run ends (or 15 s). Since 4.0.0.
+- The bundled hooks' `wsUrl()` read `process.env` with no guard: in a bundle with no `process` global (Vite without a shim) it threw, and live queries never connected. It falls back to the page's origin.
+
+No breaking change: an app on 4.1 needs no change. Upgrading guide: "4.1.0 → 4.2.0".
+
 ## 4.1.0
 
 ### Added

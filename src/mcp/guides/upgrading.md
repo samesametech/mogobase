@@ -1,7 +1,31 @@
 # Upgrading mogobase
 
-What changes between major versions, and how to find and fix each change in an app. Written to be
-followed step by step by the app's AI agent.
+What changes in each release, and how to find and fix (or adopt) each change in an app: every breaking change of
+a major, and the optional steps of a minor. Written to be followed step by step by the app's AI agent.
+
+## 4.1.0 → 4.2.0: nothing to change
+
+No breaking change: `npm i mogobase@^4.2.0`, and an app on 4.1 runs as before — the bundled hooks keep a socket per live query unless the provider asks for one per tab. What changes without any option: every mogobase client socket (the hooks' and both sync engines') reconnects on a jittered backoff (0.5–1 s, up to 15–30 s for live queries; the sync engines within 3 s, as their fixed 3 s) and at once when the tab comes back online or into view; a test that waits a fixed reconnect delay should wait for the outcome instead. The server fixes two counts of `maxSubscriptionsPerSocket` (changelog "Fixed").
+
+New and optional, to adopt in this order:
+
+**A1. One socket per tab** (`<MogobaseProvider sharedSocket>`). Browsers open sockets to a host one at a time, so a page with many live queries queued their handshakes.
+- Find: the provider mount, `rg -n '<MogobaseProvider' --glob '!node_modules'`; the hooks the app uses — copied ones (`rg -ln 'openResilientWs' --glob '!node_modules'` finds 4.1 copies, which keep a socket per live query whatever the prop) or `mogobase/hooks` (`rg -n 'from "mogobase/hooks"' --glob '!node_modules'`). An app with a live-query client of its own (its own `wsConnect.ts` sending `sid`s) does not need this.
+- Fix: refresh copied hooks — copy `wsConnect.ts`, `useQuery.ts` and `usePaginatedQuery.ts` from `node_modules/mogobase/src/client/hooks/` over the app's, changing `from "../provider"` to `from "mogobase/provider"` and `from "../../runtime"` to `from "mogobase/runtime"` and carrying over the app's own edits (do not run `npx mogobase install`: it overwrites `server.ts` and the routes too). Use one copy of the hooks in an app: copied ones and `mogobase/hooks` would each open a tab socket. Then pass `sharedSocket` with `session` (A2), and set the server's caps (A3).
+- Verify: on a screen with several live queries, the network tab shows one `/ws` socket, and the screen still updates after a write.
+
+**A2. Tell the provider who is signed in** (`session`). A socket keeps the cookies of its handshake; the tab socket outlives screens, so after a logout and a login in one tab without a page load, new live queries would run on the previous login's socket. With `session`, a change reconnects every mogobase socket (live queries and sync) in every tab of the origin — worth passing even without `sharedSocket`, for the sync socket and live queries kept mounted across a login.
+- Find: the auth state the app reads (`useSession`, `useAuth`, `useUser`, …); its login and logout code, `rg -n -i 'signOut|logout|signIn\(|login\(' --glob '!node_modules'`.
+- Fix: `<MogobaseProvider … session={loading ? undefined : (user?.id ?? null)}>` (`undefined` only while the auth state loads, `null` signed out: `session={user?.id}` reports a logout as `undefined`, which is ignored, and `user?.id ?? null` without the loading check reports `null` on every page load, reconnecting the other tabs); `session={null}` in an app without logins. Where a login or logout runs outside React and changes pages without a full load, call `setLiveSession(newIdOrNull)` from `mogobase/runtime` right after it.
+- Sync apps: a session change reconnects the sync socket, but the local store and its checkpoints stay the previous user's (as in 4.1). Key `dbName` on the user (`` dbName={`app-${userId}`} ``) and do a full page load on login and logout: `clientDB.connect()` keeps the database it first opened for the page's lifetime.
+- Verify: with `sharedSocket`, no `[mogobase] With sharedSocket, … pass <MogobaseProvider session=` warning in a development build's console; log in as A, open a live screen, log out, log in as B in the same tab: the network tab shows `/ws` reconnecting at each change, and B's screens show B's rows.
+
+**A3. With `sharedSocket`, a tab's live queries count together toward `maxSubscriptionsPerSocket`** (default 32). Past it a live query waits, with a console warning once per wait (`Too many subscriptions on this socket …: <name> waits for a place …`), and gets in when another unmounts. A live query unmounted while its handler or its watches still run keeps its place for up to 15 s, so a route change away from a slow screen briefly counts both screens. The other per-socket limits cover the tab too: `maxConcurrentRunsPerSocket` (4) runs at once, and the `maxBufferedBytes` (1 MiB) backpressure holds every live query's re-runs while one large frame drains.
+- Find: the screen that mounts the most `useQuery(` / `usePaginatedQuery(` at once (its components and layouts); `rg -n 'maxSubscriptionsPerSocket|maxConcurrentRunsPerSocket' server.ts` for values already set.
+- Fix: if it can pass the cap, raise it in `server.ts`: `attachMogobaseWebSocket(server, "/ws", { …, maxSubscriptionsPerSocket: 64 })`, above the most live queries a tab shows, with margin for a route change between two busy screens; for a dashboard of many cheap queries, `maxConcurrentRunsPerSocket` 4–8. Upgrade the server with the client: the tab socket relies on 4.2.0's server freeing an unsubscribed idle place at once.
+- Verify: no `Too many subscriptions on this socket` warning on the busiest screens.
+
+New in `mogobase/runtime`: `setLiveSession`, `openClientSocket` (the reconnect rules, for an app's own client), `jitteredDelay` and the `ClientSocket` / `ClientSocketOptions` types.
 
 ## 4.0.1 → 4.1.0: nothing to change
 
