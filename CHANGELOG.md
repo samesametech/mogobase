@@ -1,5 +1,25 @@
 # Changelog
 
+## 4.4.0
+
+### Added
+
+- **`MongoPaging.find` (`mogobase/runtime`) pages a MongoDB collection**, so a paginated handler needs neither `mongo-cursor-pagination` nor an `isServer()` switch between it and the offline pager: one call, with mongo-cursor-pagination's params, answer and tokens (the cursors clients hold keep working). On a MongoDB collection it reads one page by an index: the rows after the cursor, sorted on the field then `_id`, the page and one row more. On an offline store it reads the store whole, as before. It reads its tokens with the app's own MongoDB driver, so it runs on driver 6 and 7 alike, where mongo-cursor-pagination 9.1.1 (bson 6) throws `BSONVersionError` under driver 7. Next to mongo-cursor-pagination: a `null` and a missing value page as one value, as MongoDB sorts them; a `v.decimal128()` field pages by value through `ctx.db`; `fields` is a MongoDB projection (`_id` kept unless `_id: 0`), with `sortCaseInsensitive` too; a token it cannot read is an error; a `limit` that is not a number gives 50 and a fraction is rounded down; `after`, `before`, `hint` and `collation` are not taken. Upgrading guide: "4.3.0 → 4.4.0", A1.
+
+### Security
+
+- **The MongoDB driver, for an app on `mongodb+srv://`: 7.8 or newer.** GHSA-qmhq-mh7j-xr7c (critical): a crafted DNS answer could send an app's database traffic to another host, and no 6.x release has the fix. mogobase does not install the driver, the app does (`mongodb`, a peer dependency, 6.0 or newer, unchanged). mogobase runs on driver 7, and its test suite now does (7.10). Driver 7 needs Node.js 20.19+ and MongoDB 4.4+. Upgrading guide: "4.3.0 → 4.4.0", D1.
+- **`PaginationQueryArgs` no longer takes `sortCaseInsensitive` from a client.** It made `MongoPaging` (and mongo-cursor-pagination before it) sort every matching row in memory on each page and live re-run, a load any client could cause. A handler sets it, or extends the args for a small collection. Upgrading guide: "4.3.0 → 4.4.0", B2.
+- GHSA-77w5-j825-v4qm (driver 6.11 to 6.21: a timed-out write's reply read by the next operation) concerns only an app that sets `timeoutMS`; mogobase never does.
+- The development lockfile takes `ws` 8.23.0 (GHSA-37g9-w4hg-h9qr: mogobase answers pings itself, so its sockets were not exposed) and `cross-spawn` 7.1.2 (Windows command injection: mogobase starts no process through it). A fresh install of 4.3.0 already resolves both.
+
+### Changed
+
+- The README follows the usual layout of an open-source project and corrects what had gone out of date (install, requirements, sync, scaling, entry points, CLI). The repository has a LICENSE file (MIT, as before).
+- The guides keep the sync policy outside `./mogobase/`: their examples put it there, where the browser's `handlers` loader imports it with the server-side auth it uses. `NEXT_MOGOBASE_URL` is described as the code reads it: a base URL, which a browser sees only where the bundler inlines it.
+- The guides page with `MongoPaging` everywhere; the online-only example passed `db.model(name).collection`, which a driver collection does not have.
+- **`MongoPaging` given a MongoDB collection** (on the server, which the guides did not advise) takes the new path: 1 to 300 rows a page (50 when `limit` is not a number; it took any number, and 1 when none was given), MongoDB's order (dates by time, not as text), EJSON tokens (one handed out before the upgrade reads differently), and an error for a token it cannot read. Upgrading guide: "4.3.0 → 4.4.0", B1.
+
 ## 4.3.0
 
 ### Added

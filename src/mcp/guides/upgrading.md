@@ -3,6 +3,40 @@
 What changes in each release, and how to find and fix (or adopt) each change in an app: every breaking change of
 a major, and the optional steps of a minor. Written to be followed step by step by the app's AI agent.
 
+## 4.3.0 → 4.4.0: MongoPaging pages a MongoDB collection; the MongoDB driver
+
+`npm i mogobase@^4.4.0`. One optional step (A1), a security step for an app on `mongodb+srv://` (D1), and two checks: B1 for a handler that already gave `mogobase/runtime`'s `MongoPaging` a MongoDB collection, B2 for a list sorted case-insensitively at the client's request. mogobase does not install the MongoDB driver: the app does (`mongodb`, a peer dependency, 6.0 or newer), so the driver's security fixes are the app's to take. GHSA-77w5-j825-v4qm (driver 6.11 to 6.21) concerns only an app that sets `timeoutMS`; mogobase never does.
+
+**D1. An app connecting with `mongodb+srv://` should run driver 7.8 or newer** (GHSA-qmhq-mh7j-xr7c, critical: a crafted DNS answer could send the database traffic to another host; no 6.x release has the fix). An app whose connection string is `mongodb://` with its hosts listed is not affected.
+- Find: `rg -n --hidden 'mongodb\+srv://' --glob '!node_modules' .`, and the `MONGO_URI` of every deployment (set in the host's settings, not in the repository); `npm ls mongodb` for the driver's version.
+- Fix: `npm i mongodb@^7.8.0`. Driver 7 needs Node.js 20.19 or newer and MongoDB 4.4 or newer. Then A1, if the app uses `mongo-cursor-pagination`: under driver 7 it throws `BSONVersionError`.
+- Verify: `npm ls mongodb` shows one 7.8+; the app starts and connects; a live query updates after a write.
+
+**A1. Page with mogobase's `MongoPaging` instead of `mongo-cursor-pagination`** (optional; needed for driver 7, under which mongo-cursor-pagination 9.1.1, built on bson 6, throws `BSONVersionError: Unsupported BSON version, bson types must be from bson 6.x.x` on a page whose cursor holds an `ObjectId`). `MongoPaging.find` from `mogobase/runtime` takes its params, gives its answer and reads its tokens, so the cursors clients hold keep working. It reads a MongoDB collection one page at a time by an index, and an offline store whole, so the `isServer()` switch of an isomorphic handler goes too.
+- Find: `rg -n 'mongo-cursor-pagination|MongoPagingPolyfill' --glob '!node_modules'`.
+- Fix: in each handler, `import { MongoPaging } from "mogobase/runtime"` and call `MongoPaging.find(db.model(name), { ...paginationOpts, query, paginatedField })`, without `as any` or an `isServer() ? … : …` switch; then `npm uninstall mongo-cursor-pagination` once nothing imports it. A list paged by a field other than `_id` needs an index `{ <field>: 1, _id: 1 }` (in the model's `indexSpecs`) to read one page, not sort every row. Check each handler against what differs:
+  - `fields` is a MongoDB projection: a row keeps `_id` unless `_id: 0` (mongo-cursor-pagination left it out unless `_id: 1`), and `fields` applies with `sortCaseInsensitive` too, where mongo-cursor-pagination ignored it;
+  - `after`, `before`, `hint` and `collation` are not taken: keep mongo-cursor-pagination for a handler that needs one, with bson 7 under driver 7 (npm: `"overrides": { "mongo-cursor-pagination": { "bson": "^7.3.4" } }`; yarn `resolutions`, pnpm `pnpm.overrides`);
+  - a `null` and a missing value are one value, the lowest, as MongoDB sorts them;
+  - `limit` is 1 to 300, as before; 50 when it is not a number, and a fraction is rounded down;
+  - a token it cannot read throws `[mogobase] MongoPaging.find: unreadable cursor`, so a garbled `next` fails the query instead of answering a wrong page;
+  - `next` and `previous` are `null` on an empty page (they were left out).
+- Verify: each paginated list loads, goes to its next page and back, and updates live after a write; if mongo-cursor-pagination stays, `npm ls bson` shows one version.
+
+**B1. `MongoPaging` from `mogobase/runtime`, given a MongoDB collection, now reads it a page at a time.** Before 4.4.0 it read every matching row and paged them in JS (the guides sent the server to mongo-cursor-pagination instead). A handler that gave it one on the server now:
+  - gets 1 to 300 rows a page, 50 when `limit` is not a number (it took any number, and 1 when none was given);
+  - pages in MongoDB's order: a date by time (it compared dates as text), mixed types in MongoDB's type order;
+  - hands out EJSON tokens: one handed out before the upgrade reads differently, an ObjectId `_id` as a string that matches no row (an empty page). mogobase's hooks keep no token across a server restart (the server holds a live window's cursors, and a reconnect starts from the first page); an app's own client that stores `next` does;
+  - throws on a token it cannot read (it answered the first page), and applies `fields` as MongoDB does, dotted paths included.
+- Find: `rg -n 'MongoPaging' --glob '!node_modules'`, then each call that passes `db.model(...)` and runs on the server: one with no `isServer()` switch, or the server side of one.
+- Fix: usually none. A handler that asked for more than 300 rows a page gets pages of 300 with `hasNext`. An app's own client that keeps tokens across a deploy starts its list again from the first page when a load fails.
+- Verify: each such list loads, goes to its next page and back, and updates live after a write.
+
+**B2. `PaginationQueryArgs` no longer takes `sortCaseInsensitive` from the client.** It makes `MongoPaging` (and mongo-cursor-pagination) sort every matching row in memory, on each page and each live re-run, so any client could load the database with it. A client that still sends it has it dropped, and its list sorts by case.
+- Find: `rg -n 'sortCaseInsensitive' --glob '!node_modules'`: a screen passing it to `usePaginatedQuery`, or a handler reading it from its args.
+- Fix: set it in the handler, after the client's options: `{ ...paginationOpts, query, paginatedField: "name", sortCaseInsensitive: true }`. For a screen that lets the user choose, on a collection small enough to sort whole for every page: `PaginationQueryArgs.extend({ sortCaseInsensitive: v.boolean().optional() })`.
+- Verify: the list sorts as before, and pages forward and back.
+
 ## 4.2.0 → 4.3.0: a security release
 
 **Upgrade soon**: `npm i mogobase@^4.3.0`. Most apps run as before with no code change. Two things need you: the files `mogobase install` copied into the app, which an upgrade does not touch (**C1 to C3, for every app**), and a few behaviours that became stricter (**B1 to B9: run each search; no match means it does not concern the app**).
