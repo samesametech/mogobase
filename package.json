@@ -28,6 +28,10 @@
       "types": "./types/server/sync.d.ts",
       "default": "./lib/server/sync.js"
     },
+    "./relay": {
+      "types": "./types/relay/index.d.ts",
+      "default": "./lib/relay/index.js"
+    },
     "./db": {
       "types": "./types/db/index.d.ts",
       "default": "./lib/db/index.js"
@@ -107,7 +111,6 @@
     "dataloader": "^2.2.3",
     "dotenv": "^17.2.3",
     "hono": "^4.13.11",
-    "lodash.merge": "^4.6.2",
     "make-cli": "^6.0.0",
     "react": ">=18",
     "tsx": "^4.22.0",
@@ -117,7 +120,6 @@
   },
   "devDependencies": {
     "@nozbe/watermelondb": "^0.28.0",
-    "@types/lodash.merge": "^4.6.9",
     "@types/node": "^25.0.3",
     "@types/react": "^19.2.8",
     "@types/ws": "^8.18.1",

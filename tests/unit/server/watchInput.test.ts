@@ -353,3 +353,60 @@ describe("routeWatchInput: review round F14", () => {
     expect((routeWatchInput({ org: "o" }) as any).unnarrowed).toBeUndefined()
   })
 })
+
+// A pattern is a caller's text run on the event loop every socket shares: a watch leaves it out.
+describe("routeWatchInput: no pattern reaches the shared stream", () => {
+  const filterOf = (input: any) => {
+    const routed = routeWatchInput(input)
+    return routed.kind === "hub" ? routed.matchFilter : routed
+  }
+
+  it.each([
+    ["a RegExp value", { org: "a", name: /^x/ }, { org: "a" }],
+    ["$regex with $options", { org: "a", name: { $regex: "^x", $options: "i" } }, { org: "a" }],
+    ["a RegExp in $in", { org: "a", name: { $in: ["y", /^x/] } }, { org: "a" }],
+    ["a RegExp in $nin", { org: "a", name: { $nin: [/^x/] } }, { org: "a" }],
+    ["the field's other conditions stay", { name: { $regex: "^x", $ne: "y" } }, { name: { $ne: "y" } }],
+    ["inside $and and $or", { $and: [{ org: "a" }, { $or: [{ name: /x/ }, { mail: "m" }] }] }, { $and: [{ org: "a" }, { $or: [{}, { mail: "m" }] }] }],
+    ["a $nor clause that holds one goes whole, its siblings stay", { $nor: [{ org: "b", name: /x/ }, { org: "c" }] }, { $nor: [{ org: "c" }] }],
+    ["a $nor of nothing else", { org: "a", $nor: [{ name: /x/ }] }, { org: "a" }],
+    ["a $not that holds one, however deep", { org: "a", $not: { $or: [{ name: { $regex: "x" } }] } }, { org: "a" }],
+    ["one JavaScript cannot compile", { org: "a", name: { $regex: "(?i)x" } }, { org: "a" }],
+  ])("%s", (_what, filter, left) => {
+    expect(filterOf({ $match: filter })).toEqual(left)
+  })
+
+  // Each level of a caller's nested value read the rest again: one message held the process for seconds.
+  it.each([
+    ["lists in lists", (inner: any) => [inner]],
+    ["$and in $and", (inner: any) => ({ $and: [inner] })],
+  ])("is looked for once, however deep: %s", (_what, wrap) => {
+    let reads = 0
+    const list = Object.defineProperty([0], 0, { enumerable: true, get: () => reads++ })
+    let value: any = Array.isArray(wrap(0)) ? list : { n: { $in: list }, name: /x/ }
+    for (let depth = 0; depth < 300; depth++) value = wrap(value)
+    routeWatchInput({ $match: Array.isArray(value) ? { x: value } : value })
+    expect(reads).toBeGreaterThan(0)
+    expect(reads).toBeLessThan(20)
+  })
+
+  it("a filter of nothing but a pattern is none", () => {
+    expect(filterOf({ $match: { name: /x/ } })).toBeUndefined()
+  })
+
+  it("a bare filter keeps the organization", () => {
+    expect(filterOf({ org: "a", name: { $regex: ".*x.*" } })).toEqual({ $or: [{ "fullDocument.org": "a" }, { operationType: "delete" }] })
+  })
+
+  it("a filter without one is as it was", () => {
+    const filter = { org: "a", at: new Date(0), n: { $in: [1, null] }, $nor: [{ x: 1 }], $not: { y: 2 } }
+    expect(filterOf({ $match: filter })).toEqual(filter)
+  })
+
+  it("a stream of its own keeps it: MongoDB runs it there", () => {
+    expect(filterOf({ $match: { tags: { $elemMatch: { $eq: "x" } }, name: /x/ } })).toMatchObject({
+      kind: "pipeline",
+      pipeline: [{ $match: { tags: { $elemMatch: { $eq: "x" } }, name: /x/ } }],
+    })
+  })
+})

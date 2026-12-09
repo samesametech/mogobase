@@ -39,7 +39,7 @@ import DB from "@/db"
 import { createStreamHub, onChangeOrResync, type StreamHub } from "./streamHub"
 import { prefixFilterWithFullDocument, routeWatchInput } from "./watchInput"
 import { backoffDelay, STABLE_LIFE_MS } from "@/runtime/backoff"
-import { openChangeStreamWatch, openHubStream, streamStarted, warnOwnStream, warnUnnarrowed } from "./changeStreamWatch"
+import { claimOwnStream, openChangeStreamWatch, openHubStream, streamStarted, warnOwnStream, warnUnnarrowed } from "./changeStreamWatch"
 import type { OpenWatch } from "./liveQuery"
 import type { SyncDoc, SyncPushRow } from "@/client/sync-types"
 import {
@@ -152,6 +152,8 @@ export type SyncPushOptions = {
   model: string
   rows: SyncPushRow[]
   transform?: SyncPushTransform
+  /** Which rows this client may pull (pullableFilter), asked once there is a conflict: no other is shown. Unset: any. */
+  pullFilter?: () => Promise<Record<string, any> | null>
 }
 
 /** Request headers in the one shape the resolver and the sync policy get from every door. */
@@ -162,7 +164,7 @@ export { headerView, type HeaderView } from "./headers"
  * transports, hono.ts's /api/sync and the sync route template: headers as a headerView, and a
  * policy that throws (its session store down) is a logged refusal. The HTTP routes used to call
  * the policy themselves, so a throw there answered 400 with the error's own text.
- * No policy: allowed.
+ * No policy: refused, said once. An app that means sync to be open says so with one.
  */
 export async function evaluateSyncPolicy(
   policy: SyncPolicy | undefined,
@@ -170,7 +172,13 @@ export async function evaluateSyncPolicy(
   model: string,
   headers: unknown
 ): Promise<SyncPolicyDecision> {
-  if (!policy) return { allow: true }
+  if (!policy) {
+    if (!warnedNoPolicy && isSyncEnabled(model)) {
+      warnedNoPolicy = true
+      console.warn("[mogobase/sync] there is no syncPolicy: sync is refused for every model. Give one (`() => ({ allow: true })` opens sync to anyone who reaches this server). See the sync guide. (Logged once.)")
+    }
+    return { allow: false }
+  }
   try {
     const decision = await policy({ op, model, headers: copyHeaders(headers) }) // its own: a write stays with this call
     // A policy that returns nothing (a fallthrough with no return) or anything but a decision is
@@ -187,6 +195,18 @@ export async function evaluateSyncPolicy(
     threwDecisions.add(denied)
     return denied
   }
+}
+
+let warnedNoPolicy = false
+
+/**
+ * The rows a client may pull, as a filter; null when it may pull none. What a push may answer with: a conflict is the
+ * stored row, and a client names the rows it pushes.
+ */
+export async function pullableFilter(policy: SyncPolicy | undefined, model: string, headers: unknown): Promise<Record<string, any> | null> {
+  const decision = await evaluateSyncPolicy(policy, "pull", model, headers)
+  if (policyThrew(decision)) throw new Error("Forbidden") // no answer: not the same as none
+  return decision.allow ? (decision.filter ?? {}) : null
 }
 
 // The refusals that came from a throw — a session store down for a moment — which a long-lived
@@ -247,8 +267,16 @@ export async function subscribeSyncStream(
   // A change or a "resync" makes the client pull; "error" is the hub saying it is still
   // reconnecting (see SubscriberCallback) — a pull then reads nothing new.
   if (route.kind === "hub") return hub.subscribe(dbName, model, route.matchFilter, onChangeOrResync(onEvent))
+  const giveBack = claimOwnStream(model)
+  if (!giveBack) return hub.subscribe(dbName, model, undefined, onChangeOrResync(onEvent)) // a pull applies the filter
   warnOwnStream(dbName, model, route.reason, "sync stream")
-  return ownSyncStream(DB.useDatabase(dbName).model(model), model, route.pipeline, onEvent)
+  try {
+    const stop = await ownSyncStream(DB.useDatabase(dbName).model(model), model, route.pipeline, onEvent)
+    return () => stop().finally(giveBack)
+  } catch (err) {
+    giveBack()
+    throw err
+  }
 }
 
 /**
@@ -427,6 +455,12 @@ function stripToAllowed(doc: any, model: string): any {
   return out
 }
 
+/** The row without its keys that are paths (`"billing.plan"`): `$set` would write them where the transform did not look. */
+const withoutPaths = (doc: any): any =>
+  Object.fromEntries(Object.entries(doc).filter(([key]) => !key.includes(".") && key !== "__proto__"))
+
+const isDuplicateId = (err: any) => err?.code === 11000 && (err.keyPattern ? "_id" in err.keyPattern : /index: _id_/.test(err.message))
+
 function combineFilter(
   tsFilter: Record<string, any>,
   extra: Record<string, any> | undefined
@@ -537,12 +571,20 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
   const collection = DB.model(model)
 
   const conflicts: SyncDoc[] = []
+  // The stored row as a pull would give it, to a client that may pull it.
+  let pullable: Record<string, any> | null | undefined = args.pullFilter ? undefined : {}
+  const conflict = async (_id: any) => {
+    if (pullable === undefined) pullable = await args.pullFilter!()
+    const stored = pullable && (await collection.findOne(combineFilter({ _id }, pullable), { projection: buildProjection(model) }))
+    if (stored) conflicts.push(toSyncDoc(stored))
+  }
 
   for (const row of incomingRows) {
     const incoming = row.newDocumentState
     if (!incoming || typeof incoming._id !== "string" || !incoming._id) continue
     const _id = incoming._id
     const existing = await collection.findOne({ _id: _id as any })
+    const readAt = existing?.updatedAt ?? null // kept: the transform is given the row, and may change it
 
     // Conflict detection runs against the RAW client doc — we trust client
     // updatedAt only for ordering, never for storage. Server-stamps below.
@@ -551,7 +593,7 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
       if (row.assumedMasterState) {
         const assumedTs = pickEffectiveTimestamp(row.assumedMasterState)
         if (existingTs > assumedTs) {
-          conflicts.push(toSyncDoc(existing))
+          await conflict(_id)
           continue
         }
       } else {
@@ -559,24 +601,37 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
         // adapter). Fall back to plain last-writer-wins by client clock.
         const incomingTs = pickEffectiveTimestamp(incoming)
         if (existingTs > incomingTs) {
-          conflicts.push(toSyncDoc(existing))
+          await conflict(_id)
           continue
         }
       }
     }
 
+    const now = Date.now()
+    const isTombstone = !!incoming._deleted || incoming.deletedAt != null
+    const deletedAt = isTombstone ? (toMs((existing as any)?.deletedAt) ?? now) : null
+    const createdAt = toMs((existing as any)?.createdAt) ?? now
+
     // Strip → transform → strip-again. The double strip is defensive: a
     // transform that re-injects a server-only field would otherwise leak into
     // the merge below.
-    let next = stripToAllowed(incoming, model)
+    let next = stripToAllowed(getClientFields(model) ? incoming : withoutPaths(incoming), model)
     if (transform) {
+      // Either of a client's two marks deletes the row: a transform that reads one of them sees it.
+      next.deletedAt = deletedAt
+      next._deleted = isTombstone
+      if (existing) next.createdAt = createdAt
+      let refused = false
       try {
         const result = await transform(next, existing)
         next = result ?? next
       } catch {
+        refused = true
+      }
+      if (refused) {
         // Treat policy rejection as a conflict — surface server's existing
         // version so the client doesn't silently lose the local edit.
-        if (existing) conflicts.push(toSyncDoc(existing))
+        if (existing) await conflict(_id)
         continue
       }
       next = stripToAllowed(next, model)
@@ -585,24 +640,26 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
     // Server owns timestamps. Storage values come from server clock, never
     // from the client — even if the client lied about updatedAt to win
     // conflict detection above, persisted values are always authoritative.
-    const now = Date.now()
-    const isTombstone = !!incoming._deleted || incoming.deletedAt != null
-    const existingCreatedAt = toMs((existing as any)?.createdAt)
-    const existingDeletedAt = toMs((existing as any)?.deletedAt)
-
     next._id = _id
-    next.updatedAt = now
-    next.createdAt = existingCreatedAt ?? now
-    next.deletedAt = isTombstone ? (existingDeletedAt ?? now) : null
+    next.updatedAt = Date.now()
+    next.createdAt = createdAt
+    next.deletedAt = deletedAt
     delete next._deleted
 
     if (existing) {
       // $set merge preserves server-only fields on existing doc that the
       // client wasn't allowed to send.
       const { _id: _omit, ...overlay } = next
-      await collection.updateOne({ _id: _id as any }, { $set: overlay })
+      // Only over the row that was read, checked and given to the transform.
+      const { matchedCount } = await collection.updateOne({ _id: _id as any, updatedAt: readAt }, { $set: overlay })
+      if (!matchedCount) await conflict(_id)
     } else {
-      await collection.insertOne(next)
+      try {
+        await collection.insertOne(next)
+      } catch (err) {
+        if (!isDuplicateId(err)) throw err
+        await conflict(_id)
+      }
     }
   }
 
@@ -678,7 +735,7 @@ const UNKNOWN_REFUSAL_GAP_MS = 60_000
 let unknownRefusalLoggedAt = -Infinity
 let unknownRefusalsSince = 0
 
-function logRefusal(label: string, what: string, model: string, err: Error): void {
+export function logRefusal(label: string, what: string, model: string, err: Error): void {
   if (latestModelDef(model)) {
     const key = `${what}\u0000${model}`
     if (refusalsLogged.has(key)) return

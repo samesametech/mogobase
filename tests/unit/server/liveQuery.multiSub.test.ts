@@ -395,6 +395,16 @@ describe("many subscriptions: review round F3", () => {
     await vi.waitFor(() => expect(h.frames("B")).toHaveLength(1), { timeout: 1000 })
   })
 
+
+  it("the length its live queries may have together is counted in bytes, as maxPayload is", async () => {
+    const h = harness({ maxLiveBytes: 150 })
+    const msg = { type: "query", sid: "C", name: "ms.watch", args: { model: "語".repeat(40) } }
+    expect(JSON.stringify(msg).length).toBeLessThan(150) // in UTF-16 units; in bytes, about 180
+    h.live.handle("s", msg, JSON.stringify(msg))
+    await vi.waitFor(() => expect(h.frames("C")).toHaveLength(1))
+    expect(h.frames("C")[0]).toMatchObject({ success: false, error: expect.stringMatching(/too long/) })
+  })
+
   // Turns were first come, first served: a query the user was waiting for queued behind the
   // change-triggered re-runs of every sibling in a write burst.
   it("a run the client asked for goes ahead of change-triggered re-runs waiting for a turn", async () => {

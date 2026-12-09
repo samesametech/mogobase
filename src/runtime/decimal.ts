@@ -192,9 +192,8 @@ export function decodeDecimal128Deep(value: any): any {
     // custom prototype (Date, ObjectId, Decimal128 handled above, class
     // instances) is returned as-is.
     if (proto === Object.prototype || proto === null) {
-      const out: any = {}
-      for (const k of Object.keys(value)) out[k] = decodeDecimal128Deep(value[k])
-      return out
+      // Not by assignment: a stored key named __proto__ would become the object's prototype.
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, decodeDecimal128Deep(v)]))
     }
   }
   return value

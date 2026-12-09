@@ -1,18 +1,22 @@
-import type { Server as HttpServer, IncomingMessage } from "http"
+import type { Server as HttpServer } from "http"
 import { WebSocketServer, WebSocket } from "ws"
 import { randomUUID } from "crypto"
 
 import DB from "@/db"
 import type { SyncPolicy } from "./sync"
-import { endSync, type SyncSocketState } from "./syncMessages"
-import { headerView, type HeaderView } from "./headers"
+import { closeSync, endSync, type SyncSocketState } from "./syncMessages"
+import { copyHeaders, headerView } from "./headers"
+import { answerPings, startHeartbeat } from "./heartbeat"
+import { limitPayload, mayAsk, owedAnswers, readWhile } from "./socketLimits"
 import { handleMessage } from "./messages"
+import { bearerToken, callerOf, keepCaller, type Authorize } from "./socketCaller"
 import { createStreamHub, onChangeOrResync, type StreamHub } from "./streamHub"
 import { routeWatchInput } from "./watchInput"
 import { normalizeStreamFields, projectedFields } from "./streamProjection"
-import { openHubStream, openSpecWatch, streamStarted, warnOwnStream, warnUnnarrowed, watchKey } from "./changeStreamWatch"
+import { claimOwnStream, limitOwnStreams, openHubStream, openSpecWatch, streamStarted, warnOwnStream, warnUnnarrowed, watchKey } from "./changeStreamWatch"
 import { createLiveQueries, DEFAULT_MAX_BUFFERED_BYTES, numberOption, type WatchSpec } from "./liveQuery"
 import { defaultFormatError, resolveRequestDb, watchTarget } from "./requestDb"
+import { allowOrigins, handshakeGate, takeUpgrades, type AllowedOrigins } from "./upgrade"
 
 // The sync fields are syncMessages' own (SyncSocketState), not a copy kept in step by hand.
 type SocketState = SyncSocketState & { ws: WebSocket }
@@ -37,11 +41,16 @@ export type AttachMogobaseOptions = {
   maxRerunRows?: number
   /**
    * Backpressure: while a socket has more than this many bytes waiting to be sent (its
-   * `bufferedAmount`), its change-triggered re-runs are held — no handler run, no frame — and
-   * one runs once the buffer drains. Default 1 MiB. A client reading slower than its frames
-   * arrive used to have them pile up in the server until the heartbeat dropped it.
+   * `bufferedAmount`), no handler runs for it and nothing is read from it; both go on once the
+   * buffer drains. Default 1 MiB. A client reading slower than its frames arrive used to have
+   * them pile up in the server until the heartbeat dropped it.
    */
   maxBufferedBytes?: number
+  /**
+   * The longest message a client may send, in bytes: a longer one closes its socket. Default 1 MiB, or 16 MiB
+   * in an app with a `sync: true` model, whose clients push their rows in one message.
+   */
+  maxPayload?: number
   /**
    * The most live subscriptions one socket may hold at once (default 32): its default one
    * (messages without `sid`) and one per client-chosen `sid`. A new one past it is refused with
@@ -108,10 +117,30 @@ export type AttachMogobaseOptions = {
    * warning.
    */
   streamFields?: Record<string, readonly string[]>
+  /**
+   * The most change streams of their own the watches may hold, a pooled connection each (the scaling guide). Default:
+   * what the shared streams leave of four fifths of `maxPoolSize`.
+   */
+  maxOwnStreams?: number
+  /**
+   * Whose pages may connect: `"same-origin"`, or a list such as `["https://app.example.com"]`. Unset: any site's page
+   * may, with its visitor's cookies (a browser puts no same-origin rule on a WebSocket).
+   */
+  allowedOrigins?: AllowedOrigins
+  /**
+   * Who may connect, for live queries another app's server asks for in a person's name (the remote guide): called with
+   * the handshake's bearer token, and with each token the socket is renewed with. Unset: anyone may.
+   */
+  authorize?: Authorize
 }
 
 export function attachMogobaseWebSocket(server: HttpServer, path: string = "/ws", options: AttachMogobaseOptions = {}) {
-  const wss = new WebSocketServer({ noServer: true })
+  const authorize = options.authorize
+  const gate = authorize && handshakeGate("attachWs", (req) => callerOf(authorize, bearerToken(req), req))
+  const wss = new WebSocketServer({ noServer: true, autoPong: false, ...(gate ? { verifyClient: gate.verifyClient } : {}) })
+  const maxLiveBytes = limitPayload(wss, options.maxPayload)
+  allowOrigins("attachWs", wss, options.allowedOrigins)
+  limitOwnStreams(numberOption("maxOwnStreams", options.maxOwnStreams, undefined, 0, true, "four fifths of maxPoolSize, less the shared streams"))
   const state = new Map<string, SocketState>()
   const syncPolicy = options.syncPolicy
   const formatError = options.formatError ?? defaultFormatError
@@ -123,25 +152,7 @@ export function attachMogobaseWebSocket(server: HttpServer, path: string = "/ws"
   const maxBufferedBytes = numberOption("maxBufferedBytes", options.maxBufferedBytes, DEFAULT_MAX_BUFFERED_BYTES, 0)
 
   // Checked: NaN turned the heartbeat off without a word (0 still does, on purpose).
-  const heartbeatMs = numberOption("heartbeatMs", options.heartbeatMs, 30_000, 0, false)
-  // Any frame resets a proxy's idle clock, so pings keep quiet sockets open;
-  // and a socket that misses a whole interval without a pong is dead half-open
-  // TCP — terminate() fires 'close', which runs the normal cleanup.
-  const alive = new WeakSet<WebSocket>()
-  const heartbeat =
-    heartbeatMs > 0
-      ? setInterval(() => {
-          for (const ws of wss.clients) {
-            if (!alive.has(ws)) {
-              ws.terminate()
-              continue
-            }
-            alive.delete(ws)
-            if (ws.readyState === ws.OPEN) ws.ping()
-          }
-        }, heartbeatMs)
-      : undefined
-  heartbeat?.unref?.()
+  const heartbeat = startHeartbeat(numberOption("heartbeatMs", options.heartbeatMs, 30_000, 0, false))
   const hub: StreamHub = createStreamHub({
     serverSideFilters: options.serverSideWatchFilters === true,
     whenReady: (stream) => streamStarted(stream as any),
@@ -160,9 +171,6 @@ export function attachMogobaseWebSocket(server: HttpServer, path: string = "/ws"
   // The exceptions to "watch what you read" (see watchTarget): the watch's own `dbName`, a
   // collection the app says lives elsewhere (watchDatabaseFor), a model's one declared home.
 
-  const sendJson = (ws: WebSocket, payload: unknown) => {
-    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(payload))
-  }
 
   // How one ctx.watch() call is watched: a $match-only filter joins the shared hub stream for
   // its (database, model); a pipeline with other stages gets a change stream of its own. The
@@ -178,6 +186,7 @@ export function attachMogobaseWebSocket(server: HttpServer, path: string = "/ws"
         key: watchKey({ kind: "stream", dbName, model, filter: normalized.pipeline, driverOptions, ignoreFields }),
         kind: "pipeline",
         model,
+        dbName,
         db: db(),
         pipeline: normalized.pipeline,
         options: driverOptions,
@@ -206,105 +215,126 @@ export function attachMogobaseWebSocket(server: HttpServer, path: string = "/ws"
     maxSubscriptionsPerSocket: options.maxSubscriptionsPerSocket,
     maxConcurrentRunsPerSocket: options.maxConcurrentRunsPerSocket,
     turnTimeoutMs: options.turnTimeoutMs,
+    maxLiveBytes,
     formatError,
     resolveActive: resolveRequestDb,
     watchSpec,
     openWatch: async (spec, onEvent, onDead) => {
-      if (spec.kind === "hub") {
+      const giveBack = spec.kind === "pipeline" ? claimOwnStream(spec.model) : undefined
+      if (!giveBack) {
+        const fields = spec.kind === "hub" ? spec.fields : projectedFields(streamFields, spec.dbName, spec.model, undefined)
         // A change or a "resync" re-runs it; an "error" does not end it: the hub keeps
         // reconnecting on its own backoff and resyncs every subscriber once back. Taken as the
         // watch's death, the engine unsubscribed and resubscribed at once — for the slot's last
         // subscriber a new slot with its failure count reset — so the backoff never built up.
         const unsubscribe = await hub.subscribe(spec.dbName, spec.model, spec.filter, onChangeOrResync(onEvent), {
           ignoreFields: spec.ignoreFields,
-          ...(spec.fields ? { fields: spec.fields } : {}),
+          ...(fields ? { fields } : {}),
         })
         return { close: unsubscribe }
       }
-      return openSpecWatch(spec, onEvent, onDead, "attachWs")
+      try {
+        const own = await openSpecWatch(spec, onEvent, () => (giveBack(), onDead()), "attachWs")
+        return { close: () => own.close().finally(giveBack) }
+      } catch (err) {
+        giveBack()
+        throw err
+      }
     },
   })
 
-  // The routing is the protocol's, shared with ws.ts (messages.ts); this is the socket wiring.
-  async function handleEvent(raw: string, ws: WebSocket, id: string, headers: HeaderView) {
-    if (stopped) return // its socket is closing (see stop)
-    return handleMessage(raw, {
-      id,
-      headers,
-      send: (payload) => sendJson(ws, payload),
-      live,
-      syncState: () => state.get(id),
-      syncPolicy,
-      syncHub: hub,
-      formatError,
-      label: "attachWs",
-    })
-  }
-
   wss.on("connection", (ws, req) => {
+    // Without a listener Node throws it: one malformed frame from any client took the process down.
+    ws.on("error", () => ws.terminate())
     const id = randomUUID()
-    state.set(id, { ws })
+    const granted = gate?.granted(req)
+    if (gate && !granted) return ws.terminate() // not let in by the gate
+    const caller =
+      granted &&
+      keepCaller(granted, {
+        check: (token) => callerOf(authorize!, token, req),
+        send: (payload) => send(payload),
+        end: (code, reason) => {
+          ws.close(code, reason)
+          ws.resume() // paused, it would never read the peer's answer to that
+          void close() // not on 'close': a peer that never completes it would hold its change streams for 30 s more
+        },
+        renewed: () => live.refresh(id),
+      })
     // Node's headers plus the Fetch methods (headerView), built once for the socket: handlers'
     // ctx.headers.get(name) works here as over HTTP and ws.ts; the plain keys are unchanged.
-    const headers = headerView(req.headers) as HeaderView
-    live.open(id, {
-      headers,
-      isOpen: () => ws.readyState === ws.OPEN,
-      send: (payload) => sendJson(ws, payload),
-      isBackedUp: () => ws.bufferedAmount > maxBufferedBytes,
-    })
-    alive.add(ws)
-    ws.on("pong", () => alive.add(ws))
-    ws.on("message", (buf) => {
-      // Never left to reject unhandled: a resolver or policy that throws here would otherwise
-      // take the process down (Node's default for an unhandled rejection).
-      handleEvent(buf.toString(), ws, id, headers).catch((err) => console.warn("[mogobase/attachWs] message failed:", err))
-    })
-    ws.on("close", async () => {
+    const handshake = caller ? undefined : headerView(req.headers)
+    const headers = () => caller?.headers() ?? handshake
+    const isOpen = () => ws.readyState === ws.OPEN && !caller?.expired()
+    const isBackedUp = () => ws.bufferedAmount > maxBufferedBytes
+    const settle = readWhile(ws, () => !isBackedUp() && mayAsk(wss, live, id, state.get(id)), heartbeat)
+    const send = (payload: unknown) => {
+      if (!isOpen()) return
+      ws.send(JSON.stringify(payload), settle)
+      settle()
+    }
+    const close = async () => {
       const s = state.get(id)
       state.delete(id)
-      endSync(s)
+      caller?.stop()
+      closeSync(s)
       await live.close(id)
+    }
+    const heard = () => !stopped && state.has(id) && !caller?.expired() // else its socket is closing (see stop, keepCaller)
+    // Asked as the caller is by then (a sync-subscribe tried again may outlast a token), and heard only while they are
+    // here: a slow answer let someone refused in the meantime write.
+    const callersPolicy: SyncPolicy | undefined =
+      caller &&
+      syncPolicy &&
+      (async (ctx) => {
+        const decision = await syncPolicy({ ...ctx, headers: copyHeaders(caller.headers()) })
+        return heard() ? decision : { allow: false }
+      })
+    state.set(id, { ws })
+    live.open(id, {
+      get headers() {
+        return headers()
+      },
+      isOpen,
+      send,
+      isBackedUp,
+      onSettled: settle,
+      ...(caller ? { run: caller.run } : {}),
     })
+    heartbeat.watch(ws, owedAnswers(ws, isBackedUp))
+    answerPings(ws)
+    ws.on("message", (buf) => {
+      if (!heard()) return
+      // The routing is the protocol's, shared with ws.ts (messages.ts); this is the socket wiring.
+      handleMessage(buf.toString(), {
+        id,
+        headers: headers(),
+        send,
+        live,
+        syncState: () => state.get(id),
+        syncPolicy: callersPolicy ?? syncPolicy,
+        syncHub: hub,
+        isBackedUp,
+        formatError,
+        label: "attachWs",
+        ...(caller ? { renew: caller.renew } : {}),
+        // Never left to reject unhandled: a resolver or policy that throws here would otherwise
+        // take the process down (Node's default for an unhandled rejection).
+      }).catch((err) => console.warn("[mogobase/attachWs] message failed:", err)).finally(settle)
+      settle()
+    })
+    ws.on("close", close)
+    caller?.start()
   })
 
-  // Node.js HTTP server only calls server.emit('upgrade', ...) when at least one
-  // 'upgrade' listener is registered. In production (Next.js custom server), the
-  // upgrade listener already exists. For standalone HTTP servers (tests, custom
-  // setups), we add a no-op listener so the emit-shadow below is reachable.
-  if (server.listenerCount("upgrade") === 0) {
-    server.on("upgrade", () => {})
-  }
-
-  const origEmit = server.emit.bind(server)
-  const patchedEmit = function (event: string, ...args: any[]): boolean {
-    if (event === "upgrade") {
-      const req = args[0] as IncomingMessage
-      const socket = args[1]
-      const head = args[2]
-      try {
-        const url = new URL(req.url || "/", "http://localhost")
-        if (url.pathname === path) {
-          wss.handleUpgrade(req, socket, head, (ws) => {
-            wss.emit("connection", ws, req)
-          })
-          return true
-        }
-      } catch {
-        socket.destroy()
-        return true
-      }
-    }
-    return origEmit(event, ...args)
-  } as typeof server.emit
-  server.emit = patchedEmit
+  const giveBackUpgrades = takeUpgrades(server, path, wss)
 
   let stopped = false
   const stop = async () => {
     stopped = true
-    // Restore the upgrade-emit shadow so this attach can be released by GC and
-    // a subsequent attach (or a different upgrade handler) sees a clean server.
-    if (server.emit === patchedEmit) server.emit = origEmit
+    giveBackUpgrades()
+    // First, so that a handshake `authorize` is still checking is refused (503): let in below, nobody would close it.
+    const closed = new Promise<void>((resolve) => wss.close(() => resolve()))
     // Close the clients (1001, going away): wss.close() leaves their sockets open, and a socket
     // left open kept talking to a hub that had shut down — a sync-subscribe opened a stream
     // nothing would ever close, a query got no answer at all. They reconnect to whatever
@@ -312,9 +342,10 @@ export function attachMogobaseWebSocket(server: HttpServer, path: string = "/ws"
     for (const client of wss.clients) {
       try {
         client.close(1001, "server stopping")
+        client.resume() // paused, it would never read the client's answer to that
       } catch {}
     }
-    if (heartbeat) clearInterval(heartbeat)
+    heartbeat.stop()
     // Sync subscriptions too: wss.close() leaves client sockets open, so their 'close' (which
     // unsubscribes) may never come, and a sync stream of its own would outlive the attach.
     for (const s of state.values()) endSync(s)
@@ -324,7 +355,7 @@ export function attachMogobaseWebSocket(server: HttpServer, path: string = "/ws"
     try {
       await hub.shutdown()
     } catch {}
-    await new Promise<void>((resolve) => wss.close(() => resolve()))
+    await closed
   }
 
   return Object.assign(wss, { stop }) as typeof wss & { stop: () => Promise<void> }

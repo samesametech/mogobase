@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll } from "vitest"
 import { inspect } from "node:util"
 import { Decimal128, Long } from "mongodb"
 import { getTestMongoUri } from "../helpers/mongo"
-import { matches } from "@/runtime/filterMatcher"
+import { indexLists, matches } from "@/runtime/filterMatcher"
 import DB from "@/db"
 
 beforeAll(async () => {
@@ -76,6 +76,16 @@ const filterCases: any[] = [
   { addr: { zip: "1", city: "x" } },
   { addr: { city: "x", zip: "1" } },
   { addr: { $in: [{ city: "x", zip: "1" }] } },
+  // Lists looked up by key: a number by value, never as text; an empty list; a list with a null.
+  { score: { $in: [7, 25, 5] } },
+  { score: { $in: ["25", Decimal128.fromString("7.00")] } },
+  { score: { $nin: [7, 25] } },
+  { price: { $in: [Decimal128.fromString("1.005E+2")] } },
+  { big: { $in: [Long.fromString("9007199254740992"), Long.fromString("9007199254740993")] } },
+  { role: { $in: [] } },
+  { role: { $nin: [] } },
+  { tags: { $in: [null, "x"] } },
+  { $nor: [{ "items.sku": { $in: ["k1"] } }] },
 ]
 
 describe("filterMatcher parity with MongoDB", () => {
@@ -99,6 +109,16 @@ describe("filterMatcher parity with MongoDB", () => {
         .sort()
       const jsIds = docs.filter((d) => matches(d, filter)).map((d) => d._id).sort()
       expect(jsIds).toEqual(mongoIds)
+      indexLists(filter) // as the hub does with a subscriber's
+      expect(docs.filter((d) => matches(d, filter)).map((d) => d._id).sort()).toEqual(mongoIds)
     })
   }
+
+  it("a list that changed since it was last subscribed with is what it is now", () => {
+    const filter = { role: { $in: ["owner"] as any[] } }
+    indexLists(filter)
+    filter.role.$in.push(null)
+    indexLists(filter)
+    expect(matches({ _id: "r" }, filter)).toBe(true)
+  })
 })

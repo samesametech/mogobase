@@ -62,11 +62,20 @@ async function main() {
   const handle = app.getRequestHandler()
   await app.prepare()
 
-  const server = createServer((req, res) => {
-    handle(req, res, parse(req.url!, true))
+  const server = createServer(async (req, res) => {
+    // A URL that does not parse, or a handler that fails, ends its own request and not the server.
+    try {
+      await handle(req, res, parse(req.url!, true))
+    } catch (err) {
+      console.error(err)
+      if (!res.headersSent) res.statusCode = 500
+      res.end()
+    }
   })
 
-  attachMogobaseWebSocket(server, "/ws")
+  // Other sites' pages must not open a socket with your visitors' cookies. Behind a proxy that changes the Host header,
+  // list your pages' origins instead: ["https://app.example.com"].
+  attachMogobaseWebSocket(server, "/ws", { allowedOrigins: "same-origin" })
 
   server.listen(port, () => {
     console.log(`> Mogobase + Next.js ready on http://${hostname}:${port}`)

@@ -10,7 +10,7 @@ describe("attachMogobaseWebSocket options", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     const interval = vi.spyOn(globalThis, "setInterval")
     const wss = attachMogobaseWebSocket(http.createServer(), "/ws", { heartbeatMs: NaN, maxBufferedBytes: NaN })
-    expect(interval.mock.calls.some((c) => c[1] === 30_000)).toBe(true)
+    expect(interval.mock.calls.some((c) => c[1] === 30_000 / 2)).toBe(true) // it ticks twice an interval
     expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toMatch(/heartbeatMs[\s\S]*maxBufferedBytes|maxBufferedBytes[\s\S]*heartbeatMs/)
     await wss.stop()
     interval.mockRestore()

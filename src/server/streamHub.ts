@@ -27,7 +27,7 @@
 // keep using unchanged.
 
 import type { Document } from "mongodb"
-import { matches, isSupportedFilter } from "@/runtime/filterMatcher"
+import { indexLists, matches, isSupportedFilter } from "@/runtime/filterMatcher"
 import type { MongoFilter } from "@/runtime/filterMatcher"
 import { changedPaths, onlyIgnoredPaths, toServerMatch } from "./watchInput"
 import { droppedPath, normalizeFieldList, streamProjection } from "./streamProjection"
@@ -240,6 +240,9 @@ function filterKeyOf(filter: MongoFilter | undefined): string | null {
   return filterKey(filter) // embedded-document equality keeps its key order; the rest is sorted
 }
 
+// MongoDB refuses a pipeline over 16 MiB, however often it is tried: past this the hub filters by itself.
+const MAX_FILTER_TEXT = 1024 * 1024
+
 // `filters` are the slot's distinct filters, keyed by their filterKeyOf string, so a reopen
 // does not serialize each of them again.
 function buildSpec(
@@ -247,7 +250,7 @@ function buildSpec(
   everything: boolean,
   fullDocument: boolean
 ): { pipeline: Document[]; opened: OpenedSpec } {
-  if (everything || !filters.size) return { pipeline: [], opened: { keys: null, fullDocument } }
+  if (everything) return { pipeline: [], opened: { keys: null, fullDocument } }
   // As MongoDB can run them: a logical `$not` (JS-matcher-only) becomes `$nor` (toServerMatch).
   // Such a filter used to drop the whole slot's $match, so one subscriber with a `$not` sent the
   // process every change on that collection, and looked up every update's document.
@@ -345,7 +348,13 @@ export function createStreamHub(opts: StreamHubOptions): StreamHub {
     return changed
   }
 
-  const currentSpec = (slot: Slot) => buildSpec(slot.filters, slot.everything > 0, slot.docReaders > 0)
+  // Whether the stream is to send every change: asked by the opening and by `stale`, which must agree.
+  const unfiltered = (slot: Slot) => {
+    let text = 0
+    for (const key of slot.filters.keys()) text += key.length
+    return slot.everything > 0 || text === 0 || text > MAX_FILTER_TEXT
+  }
+  const currentSpec = (slot: Slot) => buildSpec(slot.filters, unfiltered(slot), slot.docReaders > 0)
 
   const covers = (opened: OpenedSpec | undefined, sub: Subscriber) =>
     !!opened &&
@@ -358,7 +367,7 @@ export function createStreamHub(opts: StreamHubOptions): StreamHub {
     const o = slot.opened
     if (!o) return false
     if (o.fullDocument !== slot.docReaders > 0) return true
-    const all = slot.everything > 0 || slot.filters.size === 0
+    const all = unfiltered(slot)
     if (all !== (o.keys === null)) return true
     if (all) return false
     if (o.keys!.size !== slot.filters.size) return true
@@ -743,6 +752,7 @@ export function createStreamHub(opts: StreamHubOptions): StreamHub {
       if (!isSupportedFilter(filter)) {
         throw new Error(`unsupported filter operator in ${stableStringify(filter)}`) // JSON.stringify threw on a BigInt
       }
+      indexLists(filter)
       // A projected stream: one slot per field set, however it was listed. Refused when the
       // filter reads something the projection drops — it would never match again.
       let fields: readonly string[] | undefined

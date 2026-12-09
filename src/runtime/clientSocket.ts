@@ -8,7 +8,7 @@ export const SOCKET_STABLE_MS = 10_000
 
 // retryNow skips a wait at most this soon after the last attempt: rows mounting while the server is down
 // otherwise made a handshake each.
-const RETRY_NOW_FLOOR_MS = 1_000
+export const RETRY_NOW_FLOOR_MS = 1_000
 
 export type ClientSocket = {
   /** Sends `msg` as JSON on the open socket; false while it (re)connects. */

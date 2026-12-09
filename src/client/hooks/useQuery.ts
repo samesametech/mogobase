@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { useMogobase } from "../provider"
-import { runQuery } from "../../runtime"
+import { onLiveSessionChange, runQuery } from "../../runtime"
 import { openLive } from "./wsConnect"
 
 function useQuery(name: string, args?: any) {
@@ -23,8 +23,11 @@ function useQuery(name: string, args?: any) {
         },
         sharedSocket
       )
+      // Somebody else signed in: not the last person's rows until theirs come.
+      const offSession = onLiveSessionChange(() => setData(undefined))
 
       return () => {
+        offSession()
         conn.close()
         setData(undefined)
       }

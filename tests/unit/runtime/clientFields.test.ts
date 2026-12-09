@@ -70,6 +70,12 @@ describe("filterClientFields", () => {
     expect(out.results[0].name).toBe("a")
   })
 
+  it("a document with a field of its own called results is a document, not a page", () => {
+    defineModel("widgets", undefined, { clientFields: ["name", "results"] })
+    const doc = { _id: "1", name: "x", secret: "s", results: [{ score: 1 }] }
+    expect(filterClientFields("widgets", doc)).toEqual({ _id: "1", name: "x", results: [{ score: 1 }] })
+  })
+
   it("returns input unchanged for unknown model", () => {
     const doc = { _id: "1", anything: "goes" }
     expect(filterClientFields("nope", doc)).toEqual(doc)

@@ -155,6 +155,12 @@ describe("decodeDecimal128Deep (schema-agnostic read)", () => {
     expect(out.n).toBe(3)
   })
 
+  it("keeps a stored key named __proto__ a plain field", () => {
+    const out = decodeDecimal128Deep(JSON.parse('{ "a": 1, "__proto__": { "role": "admin" } }'))
+    expect(out.role).toBeUndefined()
+    expect(Object.keys(out)).toEqual(["a", "__proto__"])
+  })
+
   it("handles arrays at the top level", () => {
     const out = decodeDecimal128Deep([{ a: make("1.00") }, { a: make("2.00") }])
     expect(out[0].a).toBe("1.00")

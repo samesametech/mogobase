@@ -17,7 +17,8 @@
 // See: defineModel(name, schema, { sync: { fields: [...] } }) for the
 // field-level allowlist that complements this policy.
 
-import { evaluateSyncPolicy, pullChanges, pushChanges, type HeaderView, type SyncPolicy } from "mogobase/server/sync"
+import { publicError, readJson } from "mogobase/server"
+import { evaluateSyncPolicy, pullableFilter, pullChanges, pushChanges, type HeaderView, type SyncPolicy } from "mogobase/server/sync"
 
 export const dynamic = "force-dynamic"
 
@@ -54,12 +55,9 @@ const syncPolicy: SyncPolicy = async ({ model, headers }) => {
 export async function POST(request: Request) {
   const url = new URL(request.url)
   const action = url.searchParams.get("action")
-  let body: any
-  try {
-    body = await request.json()
-  } catch {
-    return new Response("Invalid JSON", { status: 400 })
-  }
+  // JSON only (another site's page cannot send it with your visitor's cookies), and at most 16 MiB.
+  const { body, refused } = await readJson(request, 16 * 1024 * 1024)
+  if (refused) return refused
 
   try {
     if (action === "pull") {
@@ -82,11 +80,12 @@ export async function POST(request: Request) {
         model: body.model,
         rows: body.rows || [],
         transform: decision.transform,
+        pullFilter: () => pullableFilter(syncPolicy, body.model, request.headers),
       })
       return Response.json(rs)
     }
     return new Response("Unknown action", { status: 400 })
   } catch (error) {
-    return new Response(`${error}`, { status: 400 })
+    return new Response(`${publicError(error)}`, { status: 400 })
   }
 }

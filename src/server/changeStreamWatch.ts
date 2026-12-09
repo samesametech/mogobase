@@ -60,11 +60,14 @@ export function warnOwnStream(dbName: string, model: string, reason: string | un
 export async function openHubStream(dbName: string, model: string, spec?: HubStreamSpec): Promise<HubStream> {
   await DB.connect()
   const collection = DB.useDatabase(dbName).model(model)
-  if (!spec) return collection.watch([], { fullDocument: "updateLookup" }) as any
-  return collection.watch(spec.pipeline, {
-    ...(spec.fullDocument ? { fullDocument: "updateLookup" } : {}),
-    ...(spec.startAfter !== undefined ? { startAfter: spec.startAfter as any } : {}),
-  }) as any
+  const { pipeline, fullDocument, startAfter } = spec ?? { pipeline: [], fullDocument: true }
+  const stream = collection.watch(pipeline, {
+    ...(fullDocument ? { fullDocument: "updateLookup" } : {}),
+    ...(startAfter !== undefined ? { startAfter: startAfter as any } : {}),
+  })
+  sharedStreams++
+  stream.once("close", () => sharedStreams--)
+  return stream as any
 }
 
 /**
@@ -193,6 +196,36 @@ export function watchKey(parts: {
     stableStringify(parts.driverOptions ?? {}),
     stableStringify(parts.ignoreFields ?? null),
   ].join("|")
+}
+
+const ownStreams = { open: 0, max: undefined as number | undefined, warned: false }
+let sharedStreams = 0
+
+/** Sets the process's limit of claimOwnStream. Unset: four fifths of the driver's `maxPoolSize`, the shared ones in it. */
+export function limitOwnStreams(max: number | undefined): void {
+  if (max !== undefined) ownStreams.max = max
+}
+
+/**
+ * A place for a watch on a change stream of its own, and what gives it back; undefined when they are all taken. Each
+ * such stream takes a pooled connection: with no limit, enough tabs left none for anybody's reads.
+ */
+export function claimOwnStream(model: string): (() => void) | undefined {
+  const pool = DB.client.options.maxPoolSize || Infinity // 0: no limit
+  const max = ownStreams.max ?? Math.max(0, Math.floor(pool * 0.8) - sharedStreams)
+  if (ownStreams.open >= max) {
+    if (!ownStreams.warned) {
+      console.warn(`[mogobase] ${max} watches have a change stream of their own, the most there may be (maxOwnStreams): further ones, the first on ${model}, re-run on every write to their collection instead. See the scaling guide. (Logged once.)`)
+    }
+    ownStreams.warned = true
+    return undefined
+  }
+  ownStreams.open++
+  let held = true
+  return () => {
+    if (held) ownStreams.open--
+    held = false
+  }
 }
 
 /**

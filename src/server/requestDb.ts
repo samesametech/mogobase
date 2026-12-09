@@ -6,6 +6,7 @@
 import DB from "@/db"
 import { getModelDatabases } from "@/runtime/models"
 import { splitWatchOptions } from "./changeStreamWatch"
+import { publicError } from "./publicError"
 
 /**
  * THE database a socket's request resolves to: connect, then the per-request resolver
@@ -19,7 +20,8 @@ export async function resolveRequestDb(headers: unknown): Promise<typeof DB> {
 
 /** An error frame's text when the transport is given no formatter: the error's message. */
 export function defaultFormatError(error: unknown): string {
-  return `${(error as any)?.message || error}`
+  const shown: any = publicError(error)
+  return `${shown?.message || shown}`
 }
 
 /**

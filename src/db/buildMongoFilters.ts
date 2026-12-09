@@ -1,5 +1,5 @@
 import { ObjectId } from "mongodb"
-import merge from "lodash.merge"
+import { isPlainDocument } from "@/runtime/plainDocument"
 
 const processValue = (value: any) => {
   if (value && typeof value.getMonth === "function") {
@@ -7,27 +7,6 @@ const processValue = (value: any) => {
   }
 
   return value
-}
-
-const processOrAndFilter = (filter: any) => {
-  // Note:
-  // input = { '$or': [ { email: 'chardy@gmail.com' }, { email: 'abc@gmail.com' } ]}
-  // output = { '$or': [ { email: { '$regex': '.*$chardy@gmail.com.*'} }, { email: { '$regex': '.*$abc@gmail.com.*'} } ]}
-
-  let filters = [] as any[]
-  for (let key in filter) {
-    let obj = filter[key]
-
-    Object.keys(obj).forEach((item) => {
-      const k = item
-
-      if (key && k) {
-        filters.push(processFilter({ [k]: obj[k] }))
-      }
-    })
-  }
-
-  return filters
 }
 
 const processKey = (key: string, opts: any) => {
@@ -44,144 +23,72 @@ const processKey = (key: string, opts: any) => {
   return key
 }
 
-const processFilter = (filter: any, opts?: any) => {
-  let filters = {}
-  let newFilters = {}
+// What a key's ending asks of its field: { amount_gte: 20 } is { amount: { $gte: 20 } }.
+const OPERATORS = new Map<string, (value: any) => any>([
+  ["eq", (v) => ({ $eq: processValue(v) })],
+  ["ne", (v) => ({ $ne: processValue(v) })],
+  ["lte", (v) => ({ $lte: processValue(v) })],
+  ["gte", (v) => ({ $gte: processValue(v) })],
+  ["lt", (v) => ({ $lt: processValue(v) })],
+  ["gt", (v) => ({ $gt: processValue(v) })],
+  ["between", (v) => ({ $gte: processValue(v[0]), $lte: processValue(v[1]) })],
+  ["in", (v) => ({ $in: processValue(v) })],
+  ["nin", (v) => ({ $nin: processValue(v) })],
+  ["all", (v) => ({ $all: v })],
+  ["contains", (v) => ({ $regex: `.*${v}.*` })],
+  ["regex", (v) => ({ $regex: `${v}`, $options: "i" })],
+])
 
-  for (let key in filter) {
-    if (filter[key] === "") {
-      // Do nothing
-    } else if (key == "OR" || key == "or") {
-      // query = filter: { OR: [{email: "chardy@gmail.com"}, {email: "abc@gmail.com"}] }
-      // output = { "$or":[{"email":{"$regex":".*chardy@gmail.com.*"}},{"email":{"$regex":".*abc@gmail.com.*"}}] }
-      filters = { $or: processOrAndFilter(filter[key]) }
-    } else if (key == "AND" || key == "and") {
-      // query = filter: { AND: [{email: "chardy@gmail.com"}, {email: "abc@gmail.com"}] }
-      // output = { "$and":[{"email":{"$regex":".*chardy@gmail.com.*"}},{"email":{"$regex":".*abc@gmail.com.*"}}] }
-      filters = { $and: processOrAndFilter(filter[key]) }
-    } else if (key.indexOf("_id") > 0 && key.includes("Id")) {
-      // query = filter: { userId_id: "5f8d..." } → output = { userId: ObjectId(...) }
-      // When coerceObjectId === false (e.g., RxDB), keep the value as string.
-      const value = opts?.coerceObjectId === false ? filter[key] : new ObjectId(filter[key])
-      filters = { [key.replace("_id", "")]: value }
-    } else if (key.includes("_eq")) {
-      // equal ==
-      // query = filter: { amount_eq: 20}
-      // output = { amount: { $eq: 20 }}
-      filters = {
-        [processKey(key.replace("_eq", ""), opts)]: {
-          $eq: processValue(filter[key]),
-        },
-      }
-    } else if (key.includes("_ne")) {
-      // not equal !=
-      // query = filter: { amount_ne: 20}
-      // output = { amount: { $ne: 20 }}
-      filters = {
-        [processKey(key.replace("_ne", ""), opts)]: {
-          $ne: processValue(filter[key]),
-        },
-      }
-    } else if (key.includes("_lte")) {
-      // less than equal <=
-      // query = filter: { amount_lte: 20}
-      // output = { amount: { $lte: 20 }}
-      filters = {
-        [processKey(key.replace("_lte", ""), opts)]: {
-          $lte: processValue(filter[key]),
-        },
-      }
-    } else if (key.includes("_gte")) {
-      // greater than equal >=
-      // query = filter: { amount_gte: 20}
-      // output = { amount: { $gte: 20 }}
-      filters = {
-        [processKey(key.replace("_gte", ""), opts)]: {
-          $gte: processValue(filter[key]),
-        },
-      }
-    } else if (key.includes("_lt")) {
-      // less than <
-      // query = filter: { amount_lt: 20}
-      // output = { amount: { $lt: 20 }}
-      filters = {
-        [processKey(key.replace("_lt", ""), opts)]: {
-          $lt: processValue(filter[key]),
-        },
-      }
-    } else if (key.includes("_gt")) {
-      // greater than >
-      // query = filter: { amount_gt: 20}
-      // output = { amount: { $gt: 20 }}
-      filters = {
-        [processKey(key.replace("_gt", ""), opts)]: {
-          $gt: processValue(filter[key]),
-        },
-      }
-    } else if (key.includes("_between")) {
-      // query = filter: { amount_between: [20, 30]}
-      // output = { amount: { $gte: 20, $lte: 30 }}
-      filters = {
-        [processKey(key.replace("_between", ""), opts)]: {
-          $gte: processValue(filter[key][0]),
-          $lte: processValue(filter[key][1]),
-        },
-      }
-    } else if (key.includes("_in")) {
-      // same like IN sql
-      // query = filter: { email_in: ["chardy@gmail.com", "abc@gmail.com"]}
-      // output = { email: { $in: ["chardy@gmail.com", "abc@gmail.com"] }}
-      filters = {
-        [processKey(key.replace("_in", ""), opts)]: {
-          $in: processValue(filter[key]),
-        },
-      }
-    } else if (key.includes("_all")) {
-      // same like ALL sql
-      // query = filter: { email_all: ["chardy@gmail.com", "abc@gmail.com"]}
-      // output = { email: { $all: ["chardy@gmail.com", "abc@gmail.com"] }}
-      filters = {
-        [processKey(key.replace("_all", ""), opts)]: { $all: filter[key] },
-      }
-    } else if (key.includes("_nin")) {
-      // not in
-      // query = filter: { email_nin: ["chardy@gmail.com", "abc@gmail.com"]}
-      // output = { email: { $nin: ["chardy@gmail.com", "abc@gmail.com"] }}
-      filters = {
-        [processKey(key.replace("_nin", ""), opts)]: {
-          $nin: processValue(filter[key]),
-        },
-      }
-    } else if (key.includes("_contains")) {
-      // same like LIKE in SQL
-      // query = filter: { email_contains: "chardy@gmail.com" }
-      // output = { email: { "$regex":".*char.*" }}
-      filters = {
-        [processKey(key.replace("_contains", ""), opts)]: {
-          $regex: `.*${filter[key]}.*`,
-        },
-      }
-    } else if (key.includes("_regex")) {
-      // use REGEX to search
-      // query = filter: { email_regex: "^abc.*" }
-      // output = { email: { "$regex":"^abc.*" }}
-      filters = {
-        [processKey(key.replace("_regex", ""), opts)]: {
-          $regex: `${filter[key]}`,
-          $options: "i",
-        },
-      }
-    } else {
-      // no regex search
-      // query = filter: {email:"chardy@gmail.com"}
-      // output = { "email":"chardy@gmail.com" }
-      filters = { [processKey(key, opts)]: processValue(filter[key]) }
-    }
+const isEmpty = (o: any) => Object.keys(o ?? {}).length === 0
 
-    newFilters = merge(newFilters, filters)
+// { OR: [{ email: "a", org: "b" }, { email: "c" }] }: each branch is a filter, all of whose conditions hold.
+const processBranches = (operator: "$or" | "$and", branches: any, opts: any): [string, any] | undefined => {
+  const given = Object.values(branches ?? {})
+  const built = given.map((branch) => processFilter(branch, opts)).filter((branch) => !isEmpty(branch))
+  // Every condition was left blank: none is asked. An empty list is MongoDB's to refuse.
+  if (!built.length && given.some((branch) => !isEmpty(branch))) return undefined
+  return [operator, built]
+}
+
+const processEntry = (key: string, value: any, opts: any): [string, any] | undefined => {
+  if (value === "") return undefined // a search form's blank field
+  if (key === "OR" || key === "or") return processBranches("$or", value, opts)
+  if (key === "AND" || key === "and") return processBranches("$and", value, opts)
+  if (key.endsWith("_id") && key.includes("Id")) {
+    // { userId_id: "5f8d..." } is { userId: ObjectId(...) }; a string with coerceObjectId: false (e.g. RxDB)
+    return [key.slice(0, -"_id".length), opts?.coerceObjectId === false ? value : new ObjectId(value)]
+  }
+  const at = key.lastIndexOf("_")
+  const operator = at > 0 ? OPERATORS.get(key.slice(at + 1)) : undefined
+  return operator ? [processKey(key.slice(0, at), opts), operator(value)] : [processKey(key, opts), processValue(value)]
+}
+
+const isOperators = (condition: any) =>
+  isPlainDocument(condition) && !isEmpty(condition) && Object.keys(condition).every((k) => k.startsWith("$"))
+
+const PATTERN_OPS = new Set(["$regex", "$options"]) // one's $options would change the other's $regex
+
+// Every condition holds. A second one on a field goes into $and: in the first one's place, a key a
+// client sent replaced the app's own.
+const processFilter = (filter: any, opts?: any): any => {
+  const fields = new Map<string, any>()
+  const and: any[] = []
+
+  for (const key in filter) {
+    const entry = processEntry(key, filter[key], opts)
+    if (!entry) continue
+    const [field, condition] = entry
+    const first = fields.get(field)
+    if (field === "$and" && Array.isArray(condition) && Array.isArray(first)) fields.set(field, [...first, ...condition])
+    else if (!fields.has(field)) fields.set(field, condition)
+    else if (isOperators(first) && isOperators(condition) && !Object.keys(condition).some((op) => op in first || PATTERN_OPS.has(op))) {
+      fields.set(field, { ...first, ...condition }) // a range: { $gte, $lt }
+    } else and.push({ [field]: condition })
   }
 
-  return newFilters
+  if (and.length) fields.set("$and", [...(fields.get("$and") ?? []), ...and])
+  // fromEntries, not assignment: a key named __proto__ is a field like any other.
+  return Object.fromEntries(fields)
 }
 
 export default (filter: any, opts?: any): any => {

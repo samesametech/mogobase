@@ -125,10 +125,10 @@ function matchesValues(vals: any[], cond: any, loose = false): boolean {
         if (!ordered(target).some((c) => relates(c, target, op, loose))) return false
         break
       case "$in":
-        if (!Array.isArray(target) || !target.some((t) => cands.some((c) => inMatches(c, t, loose)))) return false
+        if (!Array.isArray(target) || !inList(cands, target, loose)) return false
         break
       case "$nin":
-        if (Array.isArray(target) && target.some((t) => cands.some((c) => inMatches(c, t, loose)))) return false
+        if (Array.isArray(target) && inList(cands, target, loose)) return false
         break
       case "$exists":
         if (target && vals.every((v) => v === undefined)) return false
@@ -179,6 +179,42 @@ function documentEquals(a: any, b: any): boolean {
 
 const inMatches = (val: any, target: any, loose = false): boolean =>
   target instanceof RegExp ? regexMatches(target, val) : equals(val, target, loose)
+
+function inList(cands: any[], list: any[], loose: boolean): boolean {
+  const index = loose ? undefined : listIndex.get(list)
+  if (!index) return list.some((t) => cands.some((c) => inMatches(c, t, loose)))
+  return cands.some((c) => {
+    const key = memberKey(c)
+    return key !== undefined && index.has(key)
+  })
+}
+
+// Two values have one key when equals() says they are equal; undefined for a type not looked up by one.
+function memberKey(v: any): string | undefined {
+  if (typeof v === "string") return `s${v}`
+  if (v?._bsontype === "ObjectId") return `o${v}`
+  const text = numericText(v)
+  const n = text === undefined ? undefined : decimalParts(text)
+  return n && `n${n.sign} ${n.digits} ${n.exp}`
+}
+
+const listIndex = new WeakMap<any[], Set<string>>()
+
+/**
+ * For a filter that meets many values (a subscriber's): its `$in` / `$nin` lists of strings, ObjectIds and
+ * numbers are looked up from here on, not walked. They must not change afterwards.
+ */
+export function indexLists(filter: unknown): void {
+  if (Array.isArray(filter)) return filter.forEach(indexLists)
+  if (!isPlainDocument(filter)) return
+  for (const key of Object.keys(filter)) {
+    if (TOP_OPS.has(key) || !key.startsWith("$")) indexLists(filter[key])
+    if ((key !== "$in" && key !== "$nin") || !Array.isArray(filter[key])) continue
+    const keys = filter[key].map(memberKey)
+    if (keys.includes(undefined)) listIndex.delete(filter[key])
+    else listIndex.set(filter[key], new Set(keys as string[]))
+  }
+}
 
 // A canonical decimal string against a number (or BSON number): -1, 0 or 1, by value. Anything
 // else — two strings included — undefined.

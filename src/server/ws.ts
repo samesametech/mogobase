@@ -1,15 +1,19 @@
 // import { upgradeWebSocket } from "hono/cloudflare-workers";
+import type { Socket } from "net"
+import type { WebSocket as RawWebSocket } from "ws"
 import { createNodeWebSocket, NodeWebSocket } from "@hono/node-ws"
 import { defaultFormatError, resolveRequestDb, watchTarget } from "./requestDb"
 import { headerView } from "./headers"
 import { syncHub, type SyncPolicy } from "./sync"
-import { endSync } from "./syncMessages"
+import { closeSync } from "./syncMessages"
 import { handleMessage } from "./messages"
 import { Hono } from "hono"
 import { ServerType } from "@hono/node-server"
 import { pipelineOf, routeWatchInput } from "./watchInput"
 import { createLiveQueries, DEFAULT_MAX_BUFFERED_BYTES, numberOption, type LiveQueries, type LiveQueryOptions } from "./liveQuery"
 import { openSpecWatch, warnUnnarrowed, watchKey } from "./changeStreamWatch"
+import { answerPings } from "./heartbeat"
+import { limitPayload, mayAsk, readWhile } from "./socketLimits"
 
 // The live-query options the legacy transport lets an app set (setLiveQueryOptions), by
 // attachMogobaseWebSocket's names: one list, so an option added here is passed on without another
@@ -125,20 +129,37 @@ class WebSocket {
     return handleMessage(String(event.data), {
       id,
       headers,
-      send: (payload) => {
-        if (socket?.readyState === 1) socket.send(JSON.stringify(payload))
-      },
+      send: (payload) => this._send(socket, id, payload),
       live: this._live,
       syncState: () => this._state.get(id),
       syncPolicy: this._syncPolicy,
       syncHub: syncHub(),
+      isBackedUp: () => this._isBackedUp(socket),
       formatError: defaultFormatError,
       label: "ws",
     })
   }
 
+  _isBackedUp(socket: any): boolean {
+    return (socket?.raw?.bufferedAmount ?? 0) > this._maxBufferedBytes
+  }
+
+  // Through the raw socket where there is one: its callback says when the frame has gone out.
+  _send(socket: any, id: string, payload: unknown) {
+    if (socket?.readyState !== 1) return
+    const text = JSON.stringify(payload)
+    const settle = this._state.get(id)?.settle
+    if (!socket.raw || !settle) return socket.send(text)
+    socket.raw.send(text, settle)
+    settle()
+  }
+
   createNodeWebSocket(app: Hono) {
     this._nodeWebSocket = createNodeWebSocket({ app })
+    const wss = this._nodeWebSocket.wss
+    limitPayload(wss)
+    wss.options.autoPong = false
+    wss.on("connection", answerPings)
   }
 
   upgradeWebSocket() {
@@ -151,25 +172,31 @@ class WebSocket {
       const id = crypto.randomUUID()
       return {
         onMessage: (event, ws) => {
-          const state = this._state.get(id)
-          if (!state) {
-            this._state.set(id, { ws })
+          if (!this._state.has(id)) {
+            const raw = (ws as any).raw as RawWebSocket | undefined
+            const own: any = { ws }
+            const { wss } = this._nodeWebSocket!
+            own.settle = raw ? readWhile(raw, () => !this._isBackedUp(ws) && mayAsk(wss, this._live, id, own), undefined) : () => {}
+            this._state.set(id, own)
             this._live.open(id, {
               headers,
               isOpen: () => ws.readyState === 1,
-              send: (payload) => ws.send(JSON.stringify(payload)),
+              send: (payload) => this._send(ws, id, payload),
               // Backpressure, as on attachWs: the underlying socket's unsent bytes.
-              isBackedUp: () => ((ws as any).raw?.bufferedAmount ?? 0) > this._maxBufferedBytes,
+              isBackedUp: () => this._isBackedUp(ws),
+              onSettled: own.settle,
             })
           }
+          const { settle } = this._state.get(id)
           // Never left to reject unhandled: a policy that throws here would otherwise take the
           // process down (Node's default for an unhandled rejection).
-          this._handleEvent(event, ws, id, headers).catch((err) => console.warn("[mogobase/ws] message failed:", err))
+          this._handleEvent(event, ws, id, headers).catch((err) => console.warn("[mogobase/ws] message failed:", err)).finally(settle)
+          settle()
         },
         onClose: async () => {
           const s = this._state.get(id)
           this._state.delete(id)
-          endSync(s)
+          closeSync(s)
           // Not `_live`: its getter builds the engine, so a socket closing before its first
           // message fixed the limits before setLiveQueryOptions could set them.
           await this._liveEngine?.close(id)
@@ -182,7 +209,16 @@ class WebSocket {
     if (!this._nodeWebSocket) {
       throw new Error("Call createNodeWebSocket() first")
     }
-    this._nodeWebSocket.injectWebSocket(server)
+    // Left to its own listener, an upgrade it does not take ends the process if reset, or stays open on its client's
+    // word; one to no URL at all ends it too.
+    const on = (event: string, listener: (req: unknown, socket: Socket, head: Buffer) => Promise<void>) =>
+      server.on(event, (req: unknown, socket: Socket, head: Buffer) => {
+        socket.on("error", () => {})
+        listener(req, socket, head)
+          .then(() => socket.writableEnded && socket.destroySoon())
+          .catch(() => socket.destroy())
+      })
+    this._nodeWebSocket.injectWebSocket({ on } as unknown as ServerType)
   }
 }
 

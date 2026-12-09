@@ -16,7 +16,7 @@ describe("hono /api/sync and the sync policy", () => {
       throw new Error("session store unreachable at 10.0.0.7")
     })
     for (const action of ["pull", "push"]) {
-      const res = await app.request(`/api/sync?action=${action}`, { method: "POST", body: JSON.stringify({ model: "m", rows: [] }) })
+      const res = await app.request(`/api/sync?action=${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "m", rows: [] }) })
       expect(res.status).toBe(403)
       expect(await res.text()).not.toContain("10.0.0.7")
     }

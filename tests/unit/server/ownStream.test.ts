@@ -1,8 +1,11 @@
 // A watch the shared hub cannot evaluate gets a change stream per subscriber. Which input does
 // that, why (routeWatchInput's reason), and the one warning that says so.
+import { EventEmitter } from "events"
+import http from "http"
 import { describe, expect, it, vi } from "vitest"
+import DB from "@/db"
 import { routeWatchInput, toServerMatch } from "@/server/watchInput"
-import { warnOwnStream } from "@/server/changeStreamWatch"
+import { claimOwnStream, openHubStream, warnOwnStream } from "@/server/changeStreamWatch"
 import { isSupportedFilter, unsupportedOperator } from "@/runtime/filterMatcher"
 
 describe("routeWatchInput: the reason a watch leaves the shared hub (scalability review)", () => {
@@ -18,6 +21,52 @@ describe("routeWatchInput: the reason a watch leaves the shared hub (scalability
       expect(isSupportedFilter(f as any)).toBe(unsupportedOperator(f as any) === undefined)
     }
     expect(unsupportedOperator({ $or: [{ a: 1 }, { b: { $elemMatch: {} } }] } as any)).toBe("$elemMatch")
+  })
+})
+
+describe("claimOwnStream", () => {
+  it("leaves queries a fifth of the pool: the shared streams are in it too", async () => {
+    const streams: EventEmitter[] = []
+    const watch = () => (streams.push(new EventEmitter()), streams.at(-1))
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    vi.spyOn(DB, "connect").mockResolvedValue(undefined as any)
+    vi.spyOn(DB, "useDatabase").mockReturnValue({ model: () => ({ watch }) } as any)
+    vi.spyOn(DB, "client", "get").mockReturnValue({ options: { maxPoolSize: 10 } } as any)
+    try {
+      for (const model of ["a", "b"]) await openHubStream("db", model)
+      await openHubStream("db", "c", { pipeline: [], fullDocument: false })
+      const places = Array.from({ length: 9 }, () => claimOwnStream("m"))
+      expect(places.filter(Boolean)).toHaveLength(5)
+      streams[2].emit("close")
+      streams[2].emit("close")
+      places.push(claimOwnStream("m"), claimOwnStream("m"))
+      expect(places.filter(Boolean)).toHaveLength(6)
+      for (const giveBack of places) giveBack?.()
+      for (const stream of streams) stream.emit("close")
+      const again = Array.from({ length: 9 }, () => claimOwnStream("m"))
+      expect(again.filter(Boolean)).toHaveLength(8)
+      for (const giveBack of again) giveBack?.()
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+})
+
+describe("maxOwnStreams that is not a number", () => {
+  it("keeps the default from the pool, and says so", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    vi.spyOn(DB, "client", "get").mockReturnValue({ options: { maxPoolSize: 10 } } as any)
+    const { attachMogobaseWebSocket } = await import("@/server/attachWs")
+    const wss = attachMogobaseWebSocket(http.createServer(), "/ws", { maxOwnStreams: Number(undefined) })
+    try {
+      expect(String(warn.mock.calls[0]?.[0])).toMatch(/maxOwnStreams: NaN/)
+      const places = Array.from({ length: 9 }, () => claimOwnStream("m"))
+      expect(places.filter(Boolean)).toHaveLength(8) // four fifths of 10, not a fixed 80
+      for (const giveBack of places) giveBack?.()
+    } finally {
+      await wss.stop()
+      vi.restoreAllMocks()
+    }
   })
 })
 

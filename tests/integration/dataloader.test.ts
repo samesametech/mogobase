@@ -43,6 +43,20 @@ describe("DataLoaderGenerate", () => {
   })
 })
 
+describe("a loader made once, for every request", () => {
+  it("answers what is stored now, and still reads a tick's ids in one query", async () => {
+    const loader = DataLoaderGenerate(MODEL)
+    const find = vi.spyOn(DB.model(MODEL).constructor.prototype, "find")
+    await Promise.all(["usr_01HXYZ", "usr_02ABC", "usr_01HXYZ"].map((id) => loader.load(id)))
+    expect(find).toHaveBeenCalledTimes(1)
+    find.mockRestore()
+    await DB.model(MODEL).updateOne({ _id: "usr_02ABC" as any }, { $set: { role: "removed" } })
+    expect((await loader.load("usr_02ABC"))?.role).toBe("removed")
+    const [a, b] = await Promise.all([loader.load("usr_02ABC"), loader.load("usr_02ABC")])
+    expect([a?.role, b?.role]).toEqual(["removed", "removed"])
+  })
+})
+
 describe("DataLoaderGenerate: the edges", () => {
   it("a 24-hex id held both as an ObjectId and as a string resolves to the ObjectId row", async () => {
     const hex = new ObjectId().toHexString()

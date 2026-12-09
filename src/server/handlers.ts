@@ -3,6 +3,7 @@ import z4 from "zod/v4"
 import type { MogobaseDB } from "@/db"
 import type { ChangeStreamOptions, Db, Document } from "mongodb"
 import { wrapDbWithAutoStamp } from "@/server/autoStamp"
+import { asText } from "@/runtime/asText"
 import { decimal128 } from "@/runtime/decimal"
 
 // Read the MogobaseDB singleton via globalThis instead of importing it.
@@ -134,6 +135,11 @@ function invalidArgs(
   return Object.assign(new Error(`Invalid args: ${text}`), { issues })
 }
 
+const notFound = (kind: "Query" | "Mutation", name: unknown) => new Error(`${kind} ${asText(name)} not found`)
+
+/** What running a query of a name nobody registered throws. */
+export const queryNotFound = (name: unknown) => notFound("Query", name)
+
 const GLOBAL_KEY = "__mogobase_handlers__"
 type HandlersGlobal = { instance?: Handlers }
 const g = globalThis as unknown as Record<string, HandlersGlobal>
@@ -194,7 +200,7 @@ class Handlers {
   ): Promise<{ handler: any; data: any; ctx: Context }> {
     let handler = pool.get(name)
     if (!handler && allowInternal && name.startsWith("internal")) handler = internalPool.get(name)
-    if (!handler) throw new Error(`${kind} ${name} not found`)
+    if (!handler) throw notFound(kind, name)
     if (!ctx.db) throw new Error("ctx.db is required — pass the mogobase/db or mogobase/client-db instance")
     const dbSingleton = getDbSingleton()
     if (!ctx._resolved && dbSingleton && ctx.db === dbSingleton) {

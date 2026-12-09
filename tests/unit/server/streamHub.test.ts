@@ -66,6 +66,19 @@ describe("streamHub: fanout + filter evaluation", () => {
     expect(c).toHaveBeenCalledTimes(1)
   })
 
+  // Walked, one client's list of ids cost every write to the collection, whoever's it was.
+  it.each(["$in", "$nin"])("looks a change up in a %s list instead of walking it", async (op) => {
+    const { hub, opened } = setup()
+    const ids = ["a", "b", "c"]
+    Object.defineProperty(ids, "some", { value: () => { throw new Error("walked") } })
+    const cb = vi.fn()
+    await hub.subscribe(DB1, "orders", { $and: [{ "fullDocument.userId": { [op]: ids } }] }, cb)
+    opened.orders[0].emitChange({ _id: "1", userId: op === "$in" ? "b" : "z" })
+    expect(cb).toHaveBeenCalledTimes(1)
+    opened.orders[0].emitChange({ _id: "2", userId: op === "$in" ? "z" : "b" })
+    expect(cb).toHaveBeenCalledTimes(1)
+  })
+
   it("does not notify on a no-match change", async () => {
     const { hub, opened } = setup()
     const cb = vi.fn()

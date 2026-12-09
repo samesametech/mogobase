@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import handlers, { query, v } from "@/server/handlers"
 import { createLiveQueries, readRid } from "@/server/liveQuery"
+import { headerView } from "@/server/headers"
 import { createStreamHub, onChangeOrResync } from "@/server/streamHub"
 import { EventEmitter } from "events"
 
@@ -866,6 +867,56 @@ describe("live-query engine: a re-run's cost does not grow with scrolling (scala
     expect(sent[4].data.results).toHaveLength(100)
     await live.shutdown()
   })
+  // A short first page took the client's limit as the window's floor, which the cap never goes below.
+  const growing = async (paginationOpts: Record<string, unknown>, before: number, after: number) => {
+    let rows = Array.from({ length: before }, (_, i) => i)
+    handlers.queries.delete("lqGrowing")
+    query("lqGrowing", {
+      args: v.object({ paginationOpts: v.any().optional() }),
+      handler: async (args, ctx) => {
+        ctx.watch("rows")
+        const from = args.paginationOpts?.next ? Number(args.paginationOpts.next) : 0
+        const page = rows.slice(from, from + args.paginationOpts.limit)
+        const end = from + page.length
+        return { results: page, hasPrevious: from > 0, hasNext: end < rows.length, next: String(end) }
+      },
+    })
+    const sent: any[] = []
+    let fire: (() => void) | undefined
+    const live = createLiveQueries({
+      debounceMs: 0,
+      maxRerunRows: 100,
+      formatError: (e: any) => e.message,
+      resolveActive: async () => ({ model: () => ({}) }),
+      watchSpec: (model) => ({ key: model, model }),
+      openWatch: async (_spec, onEvent) => ((fire = onEvent), { close: async () => {} }),
+    })
+    live.open("s", { headers: {}, isOpen: () => true, send: (p) => void sent.push(p) })
+    live.handle("s", { type: "paginated-query", name: "lqGrowing", args: { paginationOpts } })
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    rows = Array.from({ length: after }, (_, i) => i)
+    fire!()
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+    await live.shutdown()
+    return sent.map((f) => f.data)
+  }
+
+  it("a client's own limit does not lift maxRerunRows", async () => {
+    const [, short] = await growing({ limit: 1e9 }, 5, 150)
+    expect(short.results).toHaveLength(100)
+    expect(short.hasNext).toBe(true)
+    const [, past] = await growing({ limit: 1e9, next: "150" }, 150, 400)
+    expect(past.results).toHaveLength(100)
+    expect(past.hasNext).toBe(true)
+  })
+
+  it("a list that fits its page still picks up new rows, and a first page larger than the cap keeps its size", async () => {
+    const [, grown] = await growing({ limit: 50 }, 3, 4)
+    expect(grown.results).toEqual([0, 1, 2, 3])
+    const [first, again] = await growing({ limit: 200 }, 150, 300)
+    expect(first.results).toHaveLength(150)
+    expect(again.results).toHaveLength(150)
+  })
 })
 
 describe("live-query engine: backpressure (scalability review)", () => {
@@ -986,6 +1037,56 @@ describe("live-query engine: review round 9", () => {
     await h.answered(3)
     for (const opts of seen) expect(opts).toMatchObject({ paginatedField: "createdAt", fields: { title: 1 }, sortAscending: true })
     expect(seen[1]).toMatchObject({ limit: 2, next: "2" }) // the load's own keys still set by the engine
+  })
+})
+
+describe("live-query engine: a token renewed while a long list is read again", () => {
+  it("the list is read again as the renewed caller, from its first page, and sent once", async () => {
+    let headers = headerView({ org: "old" })
+    let renewAfter = Infinity
+    const ran: string[] = []
+    query("lqRenewed", {
+      args: v.object({ paginationOpts: v.any().optional() }),
+      handler: async (args, ctx) => {
+        ctx.watch("rows")
+        const org = ctx.headers.get("org")
+        const from = Number(args.paginationOpts?.next ?? 0)
+        ran.push(`${org} ${from}`)
+        if (--renewAfter === 0) headers = headerView({ org: "new" })
+        const results = Array.from({ length: Math.min(args.paginationOpts.limit, 400 - from) }, (_, i) => `${org}-${from + i}`)
+        return { results, hasPrevious: false, hasNext: from + results.length < 400, next: String(from + results.length) }
+      },
+    })
+    const sent: any[] = []
+    let fire!: () => void
+    const live = createLiveQueries({
+      debounceMs: 0,
+      formatError: (e: any) => e.message,
+      resolveActive: async () => ({ model: () => ({}) }),
+      watchSpec: (model) => ({ key: model, model }),
+      openWatch: async (_spec, onEvent) => ((fire = onEvent), { close: async () => {} }),
+    })
+    live.open("s", {
+      get headers() {
+        return headers
+      },
+      isOpen: () => true,
+      send: (p) => void sent.push(p),
+    })
+    live.handle("s", { type: "paginated-query", name: "lqRenewed", args: { paginationOpts: { limit: 200 } } })
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    live.handle("s", { type: "paginated-query-load-next" })
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+    ran.length = 0
+    renewAfter = 1
+    fire()
+    await vi.waitFor(() => expect(sent).toHaveLength(3))
+    expect(ran).toEqual(["old 0", "new 0", "new 300"])
+    expect(new Set(sent[2].data.results.map((r: string) => r.split("-")[0]))).toEqual(new Set(["new"]))
+    expect(sent[2].data.results).toHaveLength(400)
+    fire() // and goes on as ever
+    await vi.waitFor(() => expect(sent).toHaveLength(4))
+    expect(ran.slice(3)).toEqual(["new 0", "new 300"])
   })
 })
 

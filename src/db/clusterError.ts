@@ -10,11 +10,14 @@ const CLUSTER_ERROR_NAMES = new Set([
   "MongoServerSelectionError",
   "MongoNotConnectedError",
   "MongoTopologyClosedError",
+  "MongoPoolClearedError",
+  "PoolClearedOnNetworkError",
 ])
 
 export function isClusterError(err: any): boolean {
   if (!err) return false
   if (CLUSTER_ERROR_NAMES.has(err.name)) return true
   if (typeof err.hasErrorLabel === "function" && err.hasErrorLabel("RetryableWriteError")) return true
-  return CLUSTER_ERROR_CODES.has(err.code)
+  // A bulk write's error has the one it met as its errorResponse.
+  return CLUSTER_ERROR_CODES.has(err.code) || isClusterError(err.errorResponse)
 }

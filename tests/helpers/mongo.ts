@@ -19,3 +19,12 @@ export async function cleanCollections(db: Db, names: string[]): Promise<void> {
     } catch {}
   }
 }
+
+/** How many change streams MongoDB itself is running on a collection. */
+export async function changeStreamsOn(client: MongoClient, collection: string): Promise<number> {
+  const ops = await client
+    .db("admin")
+    .aggregate([{ $currentOp: { allUsers: true, idleCursors: true } }, { $match: { "cursor.originatingCommand.aggregate": collection } }])
+    .toArray()
+  return ops.filter((op) => "$changeStream" in (op.cursor.originatingCommand.pipeline?.[0] ?? {})).length
+}

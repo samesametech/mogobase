@@ -34,6 +34,7 @@
 import type { Document } from "mongodb"
 import handlers from "./handlers"
 import { createRefetchScheduler } from "./refetchScheduler"
+import { asText } from "@/runtime/asText"
 import { backoffDelay, STABLE_LIFE_MS } from "@/runtime/backoff"
 import { copyHeaders } from "./headers"
 
@@ -47,12 +48,14 @@ export type LiveConnection = {
   isOpen(): boolean
   headers: any
   /**
-   * Whether the socket's send buffer is over its limit — a client reading slower than its
-   * frames arrive. While it is, change-triggered re-runs are held (no handler run, no frame)
-   * and one runs once it drains. Without it, a slow client's frames piled up in the server's
-   * memory until the heartbeat dropped the socket, about a minute later.
+   * Whether the socket's send buffer is over its limit. No handler runs for it meanwhile: its runs wait for it to drain,
+   * else a slow client's frames piled up in the server's memory.
    */
   isBackedUp?(): boolean
+  /** One of the runs `waiting` counts has settled. */
+  onSettled?(): void
+  /** Runs each handler run of the socket as its caller, or refuses it by throwing (attachWs's `authorize`). */
+  run?<T>(name: string, fn: () => Promise<T>): Promise<T>
 }
 
 export type LiveQueryOptions = {
@@ -103,7 +106,14 @@ export type LiveQueryOptions = {
    * used to hold every turn, and the whole tab stopped, first answers included.
    */
   turnTimeoutMs?: number
+  /**
+   * How long the messages one socket's live queries were asked with may be together (default 1 MiB): each is kept, as
+   * text, to run its query again.
+   */
+  maxLiveBytes?: number
 }
+
+export const DEFAULT_MAX_LIVE_BYTES = 1024 * 1024
 
 /**
  * A client's id for one request, echoed on the answers it produces. Opaque to the server.
@@ -157,7 +167,7 @@ export function readSid(value: unknown): Sid | null | undefined {
   return readId(value, 64) ?? null
 }
 
-type QuerySub = { kind: "query"; name: string; args: any; rid?: Rid; live?: boolean; gen?: number }
+type QuerySub = { kind: "query"; name: string; args: () => any; bytes: number; rid?: Rid; live?: boolean; gen?: number }
 type PagedSub = {
   kind: "paginated"
   name: string
@@ -165,7 +175,9 @@ type PagedSub = {
   gen?: number
   /** A run of it has succeeded: its watches are open. */
   live?: boolean
-  baseArgs: any
+  args: () => any
+  /** The length of the message that asked for it. */
+  bytes: number
   rid?: Rid
   /**
    * The page size: the client's limit, or — when it sent none, or not a positive number — the
@@ -175,16 +187,6 @@ type PagedSub = {
    */
   limit: number
   limitAsked: boolean
-  /**
-   * The client's paginationOpts without the per-page keys (limit, next, previous): its sort,
-   * paginatedField, fields, … — passed unchanged to every re-run and page load. The first page
-   * goes to the handler with exactly the client's paginationOpts, so a load or re-run must
-   * neither add an option the first page did not have (a sort defaulted to ascending while the
-   * pager's own default ordered the first page made the next page walk the other way) nor drop
-   * one it had: a re-run that lost `paginatedField: "createdAt"` reordered the list by _id, and
-   * a load sent a createdAt cursor to an _id-ordered pager.
-   */
-  pageOpts: Record<string, unknown>
   /**
    * The cursor the first page was asked for at (`{ next }` or `{ previous }`), if any: a re-run
    * starts there too. Without it, a subscription that began mid-list (a restored scroll
@@ -285,6 +287,11 @@ type Socket = {
   waiting: (() => void)[]
   /** Runs that gave up their turn on turnTimeoutMs and are still going (at most maxConcurrentRunsPerSocket). */
   overtime: number
+  /** The runs its client asked for that are queued or going, its removed slots' included, and the length of their messages. */
+  asked: number
+  askedBytes: number
+  /** Resume the runs held until the socket drains (see drained). */
+  held: (() => void)[]
   /**
    * Removed slots whose run is still going (its watch opens can take a cold stream's 10 s): they
    * count toward maxSubscriptionsPerSocket until it settles, or for at most LINGER_LIMIT_MS (15 s).
@@ -296,8 +303,14 @@ type Socket = {
 
 export type LiveQueries = {
   open(id: string, conn: LiveConnection): void
-  /** Handles `query`, `paginated-query`, the two load messages and `unsubscribe`; false for any other type. */
-  handle(id: string, msg: any): boolean
+  /** Handles `query`, `paginated-query`, the two load messages and `unsubscribe`, with its text; false for any other type. */
+  handle(id: string, msg: any, raw?: string): boolean
+  /** Runs each of the socket's subscriptions again, as a change would (a renewed token: what is shown follows it). */
+  refresh(id: string): void
+  /** How many of the runs the socket asked for are queued or going. */
+  waiting(id: string): number
+  /** How long the messages that asked for those were. */
+  waitingBytes(id: string): number
   close(id: string): Promise<void>
   shutdown(): Promise<void>
   /** Test hook. */
@@ -325,6 +338,30 @@ function startCursorOf(paginationOpts: any): { next?: string; previous?: string 
   if (typeof paginationOpts?.next === "string" && paginationOpts.next) return { next: paginationOpts.next }
   if (typeof paginationOpts?.previous === "string" && paginationOpts.previous) return { previous: paginationOpts.previous }
   return undefined
+}
+
+// A message's args, parsed again for each run: in memory they can take twenty times its length. Out here, where the
+// function has nothing but the text to keep.
+const parsedArgs = (raw: string) => () => JSON.parse(raw).args
+const argsOf = (msg: any, raw: string | undefined): (() => any) => (raw === undefined ? () => msg.args : parsedArgs(raw))
+
+/**
+ * A first page's args. The handler gets a paginationOpts, as in re-runs and loads: without one, a handler declaring it
+ * (zod 4.4+ requires even a `v.any()` key) refused the first run only.
+ */
+function firstPageArgs(sub: PagedSub): any {
+  const args = sub.args()
+  if (args == null) return { paginationOpts: {} }
+  return typeof args === "object" && !Array.isArray(args) && args.paginationOpts === undefined ? { ...args, paginationOpts: {} } : args
+}
+
+/**
+ * A load's or re-run's args: only the per-page keys of the client's paginationOpts replaced. One added or dropped
+ * reordered the list against its cursors (a sort defaulted, a lost `paginatedField`).
+ */
+function pageArgs(sub: PagedSub, page: Record<string, unknown>): any {
+  const args = sub.args() || {}
+  return { ...args, paginationOpts: { ...pageOptsOf(args.paginationOpts), ...page } }
 }
 
 /** The paginationOpts a client sent, without the per-page keys a load or re-run sets itself. */
@@ -465,6 +502,8 @@ export const DEFAULT_TURN_TIMEOUT_MS = 5000
  * place for the socket's life, and 32 of them left it refusing everything.
  */
 const LINGER_LIMIT_MS = 15_000
+/** setTimeout fires after 1 ms for anything above this (Infinity included). */
+export const MAX_TIMER_MS = 2 ** 31 - 1
 
 const LIVE_TYPES = new Set([
   "query",
@@ -474,13 +513,30 @@ const LIVE_TYPES = new Set([
   "unsubscribe",
 ])
 
-// The frame type that answers a message of this type (for a refusal before any run).
-const answerTypeOf = (type: string): string =>
+/** The frame type that answers a message of this type (for a refusal before any run). */
+export const answerTypeOf = (type: string): string =>
   type === "query" ? "QueryResult" : type === "paginated-query" ? "PaginatedQueryResult" : type === "unsubscribe" ? "Unsubscribed" : "PaginatedQueryPage"
 
-// A load message's direction; undefined for any other type.
-const directionOf = (type: string): "next" | "previous" | undefined =>
+/** A load message's direction; undefined for any other type. */
+export const directionOf = (type: string): "next" | "previous" | undefined =>
   type === "paginated-query-load-next" ? "next" : type === "paginated-query-load-previous" ? "previous" : undefined
+
+/** A subscription's key on its socket: "" for the default one, else its sid with its type. */
+export const sidKey = (sid: Sid | undefined): string => (sid === undefined ? "" : `${typeof sid}:${sid}`)
+
+// The refusals the relay gives as the engine does. Each goes out with the message's rid and sid (withRid).
+export function invalidSidPayload(msg: any): Record<string, unknown> {
+  const direction = directionOf(msg.type)
+  return { type: answerTypeOf(msg.type), success: false, ...(direction ? { direction } : {}), error: "Invalid sid: a string of at most 64 characters, or a finite number" }
+}
+export function noPagePayload(type: string): Record<string, unknown> {
+  return { type: "PaginatedQueryPage", success: false, direction: directionOf(type), error: "No active paginated subscription" }
+}
+/** A new subscription past the limit: `ended: true` for a sid (nothing is subscribed for it). */
+export function tooManyPayload(msg: any, max: number): Record<string, unknown> {
+  const error = `Too many subscriptions on this socket (at most ${max}): unsubscribe one first`
+  return { type: answerTypeOf(msg.type), success: false, error, ...(readSid(msg.sid) !== undefined ? { ended: true } : {}) }
+}
 
 /**
  * A numeric option, checked: a number of at least `min` (Infinity only where `infinity` allows
@@ -489,10 +545,12 @@ const directionOf = (type: string): "next" | "previous" | undefined =>
  * run wait forever, a subscription cap that was no cap, a maxRerunRows that re-read the whole
  * collection on every change, a debounce or heartbeat that fired every millisecond.
  */
-export function numberOption(name: string, value: unknown, fallback: number, min: number, infinity = true): number {
+export function numberOption(name: string, value: unknown, fallback: number, min: number, infinity?: boolean): number
+export function numberOption(name: string, value: unknown, fallback: undefined, min: number, infinity: boolean, defaultIs: string): number | undefined
+export function numberOption(name: string, value: unknown, fallback: number | undefined, min: number, infinity = true, defaultIs = String(fallback)): number | undefined {
   if (value === undefined) return fallback
   if (typeof value === "number" && value >= min && (infinity || Number.isFinite(value))) return value
-  console.warn(`[mogobase] ${name}: ${String(value)} is not a number of at least ${min} — using the default, ${fallback}`)
+  console.warn(`[mogobase] ${name}: ${String(value)} is not a number of at least ${min} — using the default, ${defaultIs}`)
   return fallback
 }
 
@@ -528,9 +586,7 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
   }
 
   const turnTimeoutMs = limitOf("turnTimeoutMs", opts.turnTimeoutMs, DEFAULT_TURN_TIMEOUT_MS)
-  // setTimeout fires after 1 ms for anything above this (Infinity included), which gave every
-  // turn up at once: a timeout this long is no timeout.
-  const MAX_TIMER_MS = 2 ** 31 - 1
+  const maxLiveBytes = opts.maxLiveBytes ?? DEFAULT_MAX_LIVE_BYTES
 
   // At most maxRuns runs of one socket hold a turn at a time. A run the client asked for (`asked`)
   // waits ahead of change-triggered re-runs: in a write burst those queued up first, and the
@@ -552,7 +608,7 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
       else s.running--
     }
     const arm = () => {
-      if (turnTimeoutMs > MAX_TIMER_MS) return
+      if (turnTimeoutMs > MAX_TIMER_MS) return // no timeout: set, it gave every turn up at once
       timer = setTimeout(giveUp, turnTimeoutMs)
       timer.unref?.()
     }
@@ -592,6 +648,17 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
     return slot.queue
   }
 
+  // A run its client asked for, counted until it settles (waiting, waitingBytes).
+  const request = (s: Socket, slot: Slot, bytes: number, task: () => Promise<void>) => {
+    s.asked++
+    s.askedBytes += bytes
+    void enqueue(s, slot, task).then(() => {
+      s.asked--
+      s.askedBytes -= bytes
+      s.conn.onSettled?.()
+    })
+  }
+
   // A handler run (with its request's database resolved) inside one of the socket's run turns.
   // The turn covers the run only: held across the watch opens after it too — which can wait
   // seconds for a cold stream to start — it kept the siblings' first answers waiting.
@@ -601,7 +668,8 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
   const withTurn = async <T>(s: Socket, slot: Slot, run: () => Promise<T>, asked = false): Promise<T> => {
     const release = await takeTurn(s, asked)
     try {
-      if (s.closed || slot.ended) throw skipped
+      await drained(s)
+      if (gone(s) || slot.ended) throw skipped
       return await run()
     } finally {
       release()
@@ -632,12 +700,11 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
     } catch {}
   }
 
-  const keyOf = (sid: Sid | undefined) => (sid === undefined ? "" : `${typeof sid}:${sid}`)
 
   // The slot for `sid` (the default slot without one), made when `create` asks and the socket
   // has room; undefined when it has none.
   const slotFor = (s: Socket, sid: Sid | undefined, create: boolean): Slot | undefined => {
-    const key = keyOf(sid)
+    const key = sidKey(sid)
     const existing = s.slots.get(key)
     if (existing || !create || s.slots.size + s.lingering >= maxSubscriptions) return existing
     const slot: Slot = {
@@ -876,6 +943,19 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
     }
   }
 
+  // Closed, closing, or past its caller's token (isOpen): whatever ran now would answer nobody.
+  const gone = (s: Socket) => s.closed || !s.conn.isOpen()
+
+  // Every handler run of every kind, as the socket's caller when it has one.
+  const runHandler = (s: Socket, name: string, args: any, context: () => ReturnType<typeof runContext>): Promise<any> => {
+    const run = async () => {
+      const ctx = await context()
+      if (gone(s)) throw skipped // while its database was resolved
+      return handlers._runQuery(name, args, ctx)
+    }
+    return s.conn.run ? s.conn.run(name, run) : run()
+  }
+
   const current = (s: Socket, slot: Slot, sub: Sub) => !s.closed && s.slots.get(slot.key) === slot && slot.sub === sub
 
   // `requested`: a client asked for this run, so it is answered even if a newer request has
@@ -883,6 +963,9 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
   const runQuery = async (s: Socket, slot: Slot, sub: QuerySub, requested: boolean, isCatchUp = false) => {
     const rid = sub.rid
     const specs: WatchSpec[] = []
+    let asked: unknown
+    // A re-run whose caller was renewed while it ran answers nobody either: the renewal's own re-run (refresh) follows.
+    const unwanted = () => !requested && (!current(s, slot, sub) || (asked !== undefined && s.conn.headers !== asked))
     try {
       const data = await withTurn(
         s,
@@ -890,17 +973,18 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
         async () => {
           // A re-run whose subscription was replaced while it waited for its turn answers nobody.
           if (!requested && !current(s, slot, sub)) throw skipped
-          return handlers._runQuery(sub.name, sub.args, await runContext(s, specs))
+          asked = s.conn.headers
+          return runHandler(s, sub.name, sub.args(), () => runContext(s, specs))
         },
         requested
       )
       if (current(s, slot, sub)) catchUpAfter(s, slot, sub, await reconcile(s, slot, sub, specs, "replace"), isCatchUp)
       // A change-triggered re-run whose subscription was replaced — before it ran, or while
       // its watches opened — answers nobody: the newer subscription's answer is on its way.
-      if (!requested && !current(s, slot, sub)) return
+      if (unwanted()) return
       send(s, slot, { type: "QueryResult", success: true, data }, rid, sub)
     } catch (error) {
-      if (error === skipped || (!requested && !current(s, slot, sub))) return
+      if (error === skipped || unwanted()) return
       failRun(s, slot, sub, { type: "QueryResult" }, error, rid)
     }
   }
@@ -920,16 +1004,17 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
     sub.previousCursor = rs.hasPrevious ? rs.previous : undefined
   }
 
-  const startPaged = async (s: Socket, slot: Slot, sub: PagedSub, args: any) => {
+  const startPaged = async (s: Socket, slot: Slot, sub: PagedSub) => {
     const rid = sub.rid
     const specs: WatchSpec[] = []
     try {
-      const rs = await withTurn(s, slot, async () => handlers._runQuery(sub.name, args, await runContext(s, specs)), true)
+      const rs = await withTurn(s, slot, () => runHandler(s, sub.name, firstPageArgs(sub), () => runContext(s, specs)), true)
       if (!rs?.results) throw new Error("Invalid paginated result. Return value must come from MongoPaging.find")
       if (current(s, slot, sub)) {
         setWindow(sub, rs)
         if (!sub.limitAsked) sub.limit = rs.hasNext ? Math.max(1, rs.results.length) : Math.max(10, rs.results.length)
-        sub.floor = rs.hasNext && rs.results.length < sub.limit ? rs.results.length : sub.limit
+        // The client's limit counts up to the cap only: taken whole, a limit of 1e9 lifted maxRerunRows.
+        sub.floor = rs.hasNext && rs.results.length < sub.limit ? rs.results.length : Math.max(rs.results.length, Math.min(sub.limit, maxRerunRows))
         // A window that starts before a cursor is these rows: a re-run reads back exactly them.
         if (sub.start?.previous) sub.start = { previous: sub.start.previous, count: rs.results.length }
         catchUpAfter(s, slot, sub, await reconcile(s, slot, sub, specs, "replace"), false)
@@ -945,6 +1030,7 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
   const refetchPaged = async (s: Socket, slot: Slot, sub: PagedSub, isCatchUp = false) => {
     const rid = sub.rid
     const specs: WatchSpec[] = []
+    const asked = s.conn.headers
     try {
       // A turn per page, not one across the whole window: a re-run of thousands of rows is several
       // handler calls, and held as one turn it kept the siblings waiting through all of them.
@@ -954,13 +1040,18 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
         // calls loadNext still picks up newly-appended rows past loadedCount. Capped at
         // maxRerunRows (see LiveQueryOptions): the cost of a change must not grow with scrolling.
         rerunTarget(sub),
-        (paginationOpts) =>
+        (page) =>
           withTurn(s, slot, async () => {
             // Replaced since the window walk began: its remaining pages would be read for nobody.
             if (!current(s, slot, sub)) throw skipped
-            return handlers._runQuery(sub.name, { ...sub.baseArgs, paginationOpts }, (ctx ??= await runContext(s, specs)))
+            // A token renewed since: its pages are read again as the new one says, not one list as two.
+            if (s.conn.headers !== asked) {
+              scheduleRun(s, slot)
+              throw skipped
+            }
+            return runHandler(s, sub.name, pageArgs(sub, page), async () => (ctx ??= await runContext(s, specs)))
           }),
-        sub.pageOpts,
+        {},
         RERUN_PAGE_LIMIT,
         sub.start,
         () => (sub.start = undefined) // read from the top: so is every later re-run
@@ -968,12 +1059,12 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
       if (!current(s, slot, sub)) return
       setWindow(sub, rs)
       catchUpAfter(s, slot, sub, await reconcile(s, slot, sub, specs, "replace"), isCatchUp)
-      if (!current(s, slot, sub)) return
+      if (!current(s, slot, sub) || s.conn.headers !== asked) return
       send(s, slot, { type: "PaginatedQueryResult", success: true, data: rs }, rid, sub)
     } catch (error) {
       // Refused (access revoked since the last run) or failing: stop streaming, or every
       // write to the watched collection keeps producing a frame. Its siblings are untouched.
-      if (error === skipped || !current(s, slot, sub)) return
+      if (error === skipped || !current(s, slot, sub) || s.conn.headers !== asked) return
       failRun(s, slot, sub, { type: "PaginatedQueryResult" }, error, rid)
     }
   }
@@ -998,12 +1089,8 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
     }
     const specs: WatchSpec[] = []
     try {
-      const paginationOpts: Record<string, unknown> = {
-        ...sub.pageOpts,
-        limit: sub.limit,
-        [direction]: cursor,
-      }
-      const rs = await withTurn(s, slot, async () => handlers._runQuery(sub.name, { ...sub.baseArgs, paginationOpts }, await runContext(s, specs)), true)
+      const page = { limit: sub.limit, [direction]: cursor }
+      const rs = await withTurn(s, slot, () => runHandler(s, sub.name, pageArgs(sub, page), () => runContext(s, specs)), true)
       if (!rs?.results) throw new Error("Invalid paginated result")
       if (current(s, slot, sub)) {
         sub.loadedCount += rs.results.length
@@ -1057,6 +1144,17 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
     else await refetchPaged(s, slot, sub, isCatchUp)
   }
 
+  // Settles once the socket is not backed up, or gone. Runs the client asked for wait here too: always run at once, the
+  // answers of one that asks and does not read piled up until the process had no memory left.
+  const drained = async (s: Socket) => {
+    while (!gone(s) && s.conn.isBackedUp?.()) {
+      await new Promise<void>((resolve) => {
+        s.held.push(resolve)
+        holdUntilDrained(s)
+      })
+    }
+  }
+
   // Backed-up sockets, polled by ONE timer for the whole engine — not one per socket, which in a
   // write storm with many stalled clients meant thousands of wakeups a second — until each
   // drains; then each of its marked subscriptions re-runs once, however many changes arrived.
@@ -1070,6 +1168,7 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
         if (sock.closed) backedUp.delete(sock)
         else if (!sock.conn.isBackedUp?.()) {
           backedUp.delete(sock)
+          for (const resume of sock.held.splice(0)) resume()
           for (const slot of sock.slots.values()) {
             if (!slot.dirty) continue
             slot.dirty = false
@@ -1160,99 +1259,110 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
     // their chains settle. Held, their closures kept the socket alive while the runs holding the
     // turns hung; dropped, their chains never settled, and a waiting re-run's scheduler entry
     // stayed in flight for good.
-    for (const resume of [...s.waitingAsked.splice(0), ...s.waiting.splice(0)]) resume()
+    for (const resume of [...s.held.splice(0), ...s.waitingAsked.splice(0), ...s.waiting.splice(0)]) resume()
     const slots = [...s.slots.values()]
     await Promise.all(slots.map((slot) => teardown(s, slot)))
     s.slots.clear()
     s.tails.clear()
   }
 
-  // A new subscription past maxSubscriptionsPerSocket: refused on the frame its request would have
-  // got, with `ended: true` for a sid (nothing is subscribed for it) — as endedMark marks it.
-  const refuseLimit = (s: Socket, type: string, sid: Sid | undefined, msg: any): true => {
-    const error = `Too many subscriptions on this socket (at most ${maxSubscriptions}): unsubscribe one first`
-    reply(s, { type: answerTypeOf(type), success: false, error, ...(sid !== undefined ? { ended: true } : {}) }, msg)
+  // A new subscription past maxSubscriptionsPerSocket: refused on the frame its request would have got.
+  const refuseLimit = (s: Socket, msg: any): true => {
+    reply(s, tooManyPayload(msg, maxSubscriptions), msg)
     return true
+  }
+
+  // A subscription whose message would make those of the socket too long: refused, and the one it replaces ended.
+  const refuseLong = (s: Socket, sid: Sid | undefined, msg: any, bytes: number): boolean => {
+    let held = bytes
+    for (const slot of s.slots.values()) if (slot.sid !== sid) held += slot.sub?.bytes ?? 0
+    if (held <= maxLiveBytes) return false
+    end(s, slotFor(s, sid, false))
+    const error = `The live queries of this socket are too long (at most ${maxLiveBytes} bytes together)`
+    reply(s, { type: answerTypeOf(msg.type), success: false, error, ...(sid === undefined ? {} : { ended: true }) }, msg)
+    return true
+  }
+
+  // At once: nothing more is sent for it, not even the answer of a run already in flight.
+  const end = (s: Socket, slot: Slot | undefined) => {
+    if (!slot) return
+    slot.ended = true
+    void teardown(s, slot)
   }
 
   return {
     open(id, conn) {
-      sockets.set(id, { id, conn, closed: false, slots: new Map(), tails: new Map(), running: 0, waitingAsked: [], waiting: [], overtime: 0, lingering: 0 })
+      sockets.set(id, { id, conn, closed: false, slots: new Map(), tails: new Map(), running: 0, waitingAsked: [], waiting: [], overtime: 0, asked: 0, askedBytes: 0, held: [], lingering: 0 })
     },
 
-    handle(id, msg) {
+    refresh(id) {
+      const s = sockets.get(id)
+      if (s) for (const slot of s.slots.values()) onEvent(s, slot)
+    },
+
+    waiting: (id) => sockets.get(id)?.asked ?? 0,
+    waitingBytes: (id) => sockets.get(id)?.askedBytes ?? 0,
+
+    handle(id, msg, raw) {
       const type = msg?.type
+      const bytes = raw === undefined ? 0 : Buffer.byteLength(raw)
       if (!LIVE_TYPES.has(type)) return false
       const s = sockets.get(id)
       if (!s) return true
       const sid = readSid(msg.sid)
-      const direction = directionOf(type)
       if (sid === null) {
-        reply(s, { type: answerTypeOf(type), success: false, ...(direction ? { direction } : {}), error: "Invalid sid: a string of at most 64 characters, or a finite number" }, msg)
+        reply(s, invalidSidPayload(msg), msg)
         return true
       }
       if (type === "unsubscribe") {
-        // At once: nothing more is sent for it, not even the answer of a run already in flight.
-        const slot = slotFor(s, sid, false)
-        if (slot) {
-          slot.ended = true
-          void teardown(s, slot)
-        }
+        end(s, slotFor(s, sid, false))
         reply(s, { type: "Unsubscribed" }, msg)
         return true
       }
+      if (!directionOf(type) && refuseLong(s, sid, msg, bytes)) return true
       if (type === "query") {
         const slot = slotFor(s, sid, true)
-        if (!slot) return refuseLimit(s, type, sid, msg)
-        const sub: QuerySub = { kind: "query", name: msg.name, args: msg.args, rid: readRid(msg.rid) }
+        if (!slot) return refuseLimit(s, msg)
+        const sub: QuerySub = { kind: "query", name: asText(msg.name), args: argsOf(msg, raw), bytes, rid: readRid(msg.rid) }
         subscribe(s, slot, sub)
-        enqueue(s, slot, () => runQuery(s, slot, sub, true))
+        request(s, slot, bytes, () => runQuery(s, slot, sub, true))
         return true
       }
       if (type === "paginated-query") {
         const slot = slotFor(s, sid, true)
-        if (!slot) return refuseLimit(s, type, sid, msg)
-        const args = msg.args
-        const paginationOpts = args?.paginationOpts || {}
-        const baseArgs = { ...(args || {}) }
-        delete baseArgs.paginationOpts
+        if (!slot) return refuseLimit(s, msg)
+        const paginationOpts = msg.args?.paginationOpts || {}
         const asked = pageLimitOf(paginationOpts.limit)
         const sub: PagedSub = {
           kind: "paginated",
-          name: msg.name,
-          baseArgs,
+          name: asText(msg.name),
+          args: argsOf(msg, raw),
+          bytes,
           rid: readRid(msg.rid),
           limit: asked ?? 10,
           limitAsked: asked !== undefined,
-          pageOpts: pageOptsOf(paginationOpts),
           start: startCursorOf(paginationOpts),
           loadedCount: 0,
           hasPrevious: false,
           hasNext: false,
         }
         subscribe(s, slot, sub)
-        // The first run hands the handler a paginationOpts, as re-runs and loads do: without one,
-        // a handler declaring it (zod 4.4+ requires even a `v.any()` key) refused the first run only.
-        const firstArgs =
-          args == null ? { paginationOpts: {} }
-          : typeof args === "object" && !Array.isArray(args) && args.paginationOpts === undefined ? { ...args, paginationOpts: {} }
-          : args
-        enqueue(s, slot, () => startPaged(s, slot, sub, firstArgs))
+        request(s, slot, bytes, () => startPaged(s, slot, sub))
         return true
       }
       // paginated-query-load-next / -previous (every other type was answered above): the
       // paginated subscription of `sid`'s slot.
-      const loadDirection = direction === "previous" ? "previous" : "next"
+      const loadDirection = directionOf(type) === "previous" ? "previous" : "next"
       const slot = slotFor(s, sid, false)
       const sub = slot?.sub
       if (!slot || sub?.kind !== "paginated") {
-        reply(s, { type: "PaginatedQueryPage", success: false, direction: loadDirection, error: "No active paginated subscription" }, msg)
+        reply(s, noPagePayload(type), msg)
         return true
       }
       // The rid is this load's own, current from when it runs: set on arrival, a load queued
       // behind another took the later one's rid, and the earlier was never answered with its own.
       const rid = readRid(msg.rid)
-      enqueue(s, slot, async () => {
+      request(s, slot, bytes, async () => {
         if (current(s, slot, sub)) {
           if (rid !== undefined) sub.rid = rid
           return loadMore(s, slot, sub, loadDirection)
@@ -1264,7 +1374,7 @@ export function createLiveQueries(opts: LiveQueryOptions): LiveQueries {
         // Replaced (or the default slot torn down) while this waited in the queue: a load the
         // client asked for is still answered, or its loading state never settles.
         // Not checked against answeredGen (no `sub` given): a refusal answers the client's own request.
-        send(s, slot, { type: "PaginatedQueryPage", success: false, direction: loadDirection, error: "No active paginated subscription" }, rid ?? sub.rid)
+        send(s, slot, noPagePayload(type), rid ?? sub.rid)
       })
       return true
     },

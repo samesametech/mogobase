@@ -15,6 +15,7 @@ import {
 } from "@/runtime/models"
 import { diffIndexSpecs, specNamedInError, type IndexDiff } from "./indexes"
 import { isClusterError } from "./clusterError"
+import { publicError } from "@/server/publicError"
 import { stableStringify } from "@/server/stableStringify"
 
 const DB_GLOBAL_KEY = "__mogobase_db__"
@@ -73,6 +74,16 @@ const DEFAULT_URI_FALLBACK = "mongodb://localhost:27017"
 // `||` gave an alias the URI "" under MONGO_URI="" (round 16), and a copy that drifts from
 // connect()'s makes _getOrConnectClient open a second client for it.
 const defaultUri = (): string => process.env.MONGO_URI || DEFAULT_URI_FALLBACK
+
+// The driver's error may quote the URI, password and all, and whoever's request connected is sent what is thrown.
+const openClient = (uri: string): Promise<MongoClient> =>
+  MongoClient.connect(uri).catch((err) => {
+    const { name, code, codeName } = err
+    // A host is worth knowing, unless an @ in the password made that look like one.
+    const sayWhere = isClusterError(err) && uri.split("@").length < 3
+    console.error(`[mogobase] cannot connect to MongoDB: ${[name, codeName ?? code, sayWhere ? err.message : ""].filter(Boolean).join(" ")}`)
+    throw Object.assign(new Error("[mogobase] cannot connect to MongoDB"), { name, code, codeName })
+  })
 const DEFAULT_DB_FALLBACK = "mogobase"
 
 function viewKey(uri: string, dbName: string): string {
@@ -167,7 +178,7 @@ class MogobaseDB {
     // per URI (see _getOrConnectClient).
     let client = this._clients.get(MONGO_URI)
     if (!client) client = await this._clientsConnecting?.get(MONGO_URI)?.catch(() => undefined)
-    if (!client) client = await MongoClient.connect(MONGO_URI)
+    if (!client) client = await openClient(MONGO_URI)
     this._mongoClient = client
     this._db = client.db(MONGO_DB)
     this._defaultUri = MONGO_URI
@@ -700,7 +711,7 @@ class MogobaseDB {
     // view are indexed. Unmarked again if the build fails, so a later use retries.
     const entry = this._schemas.get(name)
     this._buildMarked(uri, dbName, dbHandle, name, entry ?? {}).catch((err) =>
-      console.warn(`[mogobase] lazy apply${entry ? "" : " (no-schema)"} failed for ${name} on ${key}:`, err)
+      console.warn(`[mogobase] lazy apply${entry ? "" : " (no-schema)"} failed for ${name} in ${dbName}:`, err)
     )
   }
 
@@ -876,7 +887,7 @@ class MogobaseDB {
       // One shape from every door (Fetch Headers over HTTP, Node's over attachWs): see headerView.
       resolved = await this._resolver({ headers: headerView(headers) })
     } catch (err: any) {
-      const msg = err?.message ?? String(err)
+      const msg = (publicError(err) as any)?.message ?? String(err)
       console.error("[mogobase] DB resolver threw:", err)
       throw new Error(`[mogobase] DB resolver threw: ${msg}`)
     }
@@ -910,7 +921,7 @@ class MogobaseDB {
     let connecting = pending.get(uri)
     if (!connecting) {
       const epoch = this._connectionEpoch ?? 0
-      connecting = MongoClient.connect(uri)
+      connecting = openClient(uri)
         .then(async (connected) => {
           if (epoch !== (this._connectionEpoch ?? 0)) {
             await connected.close().catch(() => {})
@@ -1062,6 +1073,8 @@ const HEX24 = /^[0-9a-fA-F]{24}$/
 // 24-hex id ever matched before, so a collection that held both reads as it always did.
 export const DataLoaderGenerate = (model: string, key: string = "_id") => {
   const DB = new MogobaseDB()
+  // Batched, not cached: made once for every request, it answered a row as first read for as long as the process ran.
+  const batchOnly = { cache: false }
   return new DataLoader(async (ids: readonly string[]) => {
     // Every batch's ids, on a hot path: opt-in only (MOGOBASE_DEBUG=1).
     if (process.env.MOGOBASE_DEBUG) console.log("DataLoader", model, key, ids)
@@ -1088,7 +1101,7 @@ export const DataLoaderGenerate = (model: string, key: string = "_id") => {
         ? (byKey.get(stableStringify(new Id(id))) ?? byKey.get(stableStringify(id)))
         : byKey.get(stableStringify(id))
     )
-  })
+  }, batchOnly)
 }
 
 // Export singleton

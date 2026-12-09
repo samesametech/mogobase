@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useMogobase } from "../provider"
-import { runQuery } from "../../runtime"
+import { onLiveSessionChange, runQuery } from "../../runtime"
 import { openLive, type LiveConnection } from "./wsConnect"
 
 const mergeArray = (arr1: any[], arr2: any[], key: string, insert: boolean = false) => {
@@ -109,8 +109,16 @@ function usePaginatedQuery(name: string, args?: any, paginationData: PaginationD
         sharedSocket
       )
       conn.current = connLocal
+      // Somebody else signed in: not the last person's rows until theirs come.
+      const offSession = onLiveSessionChange(() => {
+        setData([])
+        setHasNext(false)
+        setHasPrevious(false)
+        setLoading(true)
+      })
 
       return () => {
+        offSession()
         if (conn.current === connLocal) conn.current = null
         connLocal.close()
         setData([])

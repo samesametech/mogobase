@@ -1,9 +1,11 @@
 import { serve } from "@hono/node-server"
 import app from "@/server/hono"
+import { devHost } from "@/server/devHost"
 
 const server = serve({
   fetch: app.fetch,
   port: Number(process.env.MOGOBASE_PORT) || 4000,
+  hostname: devHost(),
 })
 
 // graceful shutdown

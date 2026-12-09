@@ -212,11 +212,13 @@ export function routeWatchInput(input: Document[] | Document | undefined): Norma
   const unnarrowed = unstreamableOperator(input)
   if (unnarrowed) return { kind: "hub", matchFilter: undefined, unnarrowed }
   const normalized = normalizeWatchInput(input)
-  if (normalized.kind === "hub" && !isSupportedFilter(normalized.matchFilter)) {
+  if (normalized.kind === "hub") {
+    const matchFilter = hasPattern(normalized.matchFilter) ? withoutPatterns(normalized.matchFilter) : normalized.matchFilter
+    if (isSupportedFilter(matchFilter)) return { kind: "hub", matchFilter }
     return {
       kind: "pipeline",
       pipeline: [{ $match: toServerMatch(normalized.matchFilter) }],
-      reason: `operator ${unsupportedOperator(normalized.matchFilter)}`,
+      reason: `operator ${unsupportedOperator(matchFilter)}`,
     }
   }
   if (normalized.kind === "pipeline") {
@@ -226,6 +228,37 @@ export function routeWatchInput(input: Document[] | Document | undefined): Norma
     return { kind: "pipeline", pipeline, reason: pipelineReason(normalized.pipeline) }
   }
   return normalized
+}
+
+// Whether a clause asks for a pattern anywhere: a RegExp, a $regex, or a list that holds one.
+function hasPattern(clause: unknown): boolean {
+  if (clause instanceof RegExp) return true
+  if (Array.isArray(clause)) return clause.some(hasPattern)
+  return isPlainDocument(clause) && Object.entries(clause).some(([key, value]) => key === "$regex" || hasPattern(value))
+}
+
+/**
+ * The filter with no pattern in it, matching all it did and more: on the event loop every socket shares, a pattern
+ * (often a caller's text) has no time limit. Walked once, not once per level, which a nested value made slow too.
+ */
+function withoutPatterns(filter: MongoFilter | undefined): MongoFilter | undefined {
+  if (!isPlainDocument(filter)) return filter
+  const out: MongoFilter = {}
+  for (const [key, cond] of Object.entries(filter)) {
+    if ((key === "$and" || key === "$or") && Array.isArray(cond)) {
+      out[key] = cond.map((clause) => withoutPatterns(clause) ?? {})
+    } else if (key === "$nor" && Array.isArray(cond)) {
+      // Less of a clause that is negated would match less: it goes whole.
+      const kept = cond.filter((clause) => !hasPattern(clause))
+      if (kept.length) out[key] = kept
+    } else if (!hasPattern(cond)) {
+      out[key] = cond
+    } else if (isPlainDocument(cond) && key !== "$not") {
+      const ops = Object.entries(cond).filter(([op, value]) => op !== "$regex" && op !== "$options" && !hasPattern(value))
+      if (ops.length) out[key] = Object.fromEntries(ops)
+    }
+  }
+  return Object.keys(out).length ? out : undefined
 }
 
 /**

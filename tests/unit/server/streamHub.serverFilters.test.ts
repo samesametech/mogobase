@@ -39,6 +39,29 @@ const orgA = { "fullDocument.org": "a" }
 const orgB = { "fullDocument.org": "b" }
 const update = (org: string) => ({ operationType: "update", fullDocument: { org }, documentKey: { _id: org } })
 
+describe("more filter text than MongoDB takes", () => {
+  it("the stream is opened with none, every subscriber is heard, and it narrows again once they have gone", async () => {
+    const { hub, opened, settle } = setup()
+    const heard: string[] = []
+    const stops: (() => Promise<void>)[] = []
+    for (let i = 0; i < 20; i++) {
+      stops.push(await hub.subscribe("db", "m", { "fullDocument.org": { $in: [`o${i}`, "x".repeat(100_000)] } }, () => heard.push(`o${i}`)))
+    }
+    await settle()
+    expect(opened.at(-1)!.spec!.pipeline).toEqual([])
+    heard.length = 0
+    opened.at(-1)!.change(update("o3"))
+    opened.at(-1)!.change(update("o19"))
+    expect(heard).toEqual(["o3", "o19"])
+    const streams = opened.length
+    await settle()
+    expect(opened).toHaveLength(streams) // settled: not reopened again and again
+    for (const stop of stops.slice(1)) await stop()
+    await settle()
+    expect(JSON.stringify(opened.at(-1)!.spec!.pipeline)).toMatch(/o0/)
+  })
+})
+
 describe("the stream a slot opens", () => {
   // Read off the stream the hub actually opened for these subscribers, not a helper beside it.
   async function specFor(filters: (MongoFilter | undefined)[]) {

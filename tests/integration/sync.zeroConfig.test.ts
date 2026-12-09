@@ -1,7 +1,7 @@
 // Sync out of the box (owner requirement, 4.0.0): for a model declared `sync: true`, a client
-// syncs and keeps syncing with NO option set — none on the server (`attachMogobaseWebSocket(
-// server)`: no policy, no tuning) and none on the client (`startSync()`). If any of this ever
-// needs configuring, these fail.
+// syncs and keeps syncing with no option but a policy: on the server `attachMogobaseWebSocket(
+// server, "/ws", { syncPolicy })` and nothing else (since 4.3.0 no policy refuses sync: an open one
+// must be said), none on the client (`startSync()`). If anything more ever needs configuring, these fail.
 //
 // The real client engines run here, as shipped — RxDB's on its Dexie storage (over an in-memory
 // IndexedDB, fake-indexeddb, since Node has none) and WatermelonDB's on LokiJS. Each
@@ -24,6 +24,7 @@ import { setLiveSession } from "@/runtime/liveSession"
 import { attachMogobaseWebSocket } from "@/server/attachWs"
 import type { SyncHandle } from "@/client/sync-types"
 
+const open = () => ({ allow: true })
 const RX_MODEL = "zero_config_rx"
 const WM_MODEL = "zero_config_wm"
 let server: http.Server
@@ -46,7 +47,7 @@ beforeAll(async () => {
     return cs
   })
   server = http.createServer()
-  wss = attachMogobaseWebSocket(server) // no options at all
+  wss = attachMogobaseWebSocket(server, "/ws", { syncPolicy: open }) // no other option
   await new Promise<void>((res) => server.listen(0, res))
   process.env.MOGOBASE_URL = `ws://localhost:${(server.address() as AddressInfo).port}/ws`
 })
@@ -75,7 +76,7 @@ const killServerStreams = async (model: string) => {
 
 const restartServer = async () => {
   await wss.stop()
-  wss = attachMogobaseWebSocket(server)
+  wss = attachMogobaseWebSocket(server, "/ws", { syncPolicy: open })
 }
 
 async function proveReconnects(model: string, has: (id: string) => Promise<boolean>, handle: SyncHandle) {

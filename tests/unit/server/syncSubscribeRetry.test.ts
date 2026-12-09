@@ -38,7 +38,7 @@ describe("sync-subscribe: a stream that failed to open (review round 14)", () =>
   it("is tried again on the backoff, and the client told to pull once it is open", async () => {
     vi.useFakeTimers()
     const h = harness(2)
-    await h.start(["r14_sync_retry"])
+    await h.start(["r14_sync_retry"], () => ({ allow: true }))
     expect(h.calls()).toBe(1)
     await vi.advanceTimersByTimeAsync(1000 + 2000 + 10)
     expect(h.calls()).toBe(3) // 1 s, then 2 s
@@ -51,7 +51,7 @@ describe("sync-subscribe: a stream that failed to open (review round 14)", () =>
   it("stops trying once the socket's sync ends", async () => {
     vi.useFakeTimers()
     const h = harness(99)
-    await h.start(["r14_sync_retry"])
+    await h.start(["r14_sync_retry"], () => ({ allow: true }))
     endSync(h.own)
     await vi.advanceTimersByTimeAsync(60_000)
     expect(h.calls()).toBe(1)

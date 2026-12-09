@@ -4,7 +4,7 @@
 // stream (no shared hub on this path).
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
-import type { AddressInfo } from "net"
+import net, { type AddressInfo } from "net"
 import { serve } from "@hono/node-server"
 import MongoPagingUpstream from "mongo-cursor-pagination"
 import { cleanCollections, connectTestMongo, getTestMongoUri } from "../helpers/mongo"
@@ -87,6 +87,38 @@ beforeEach(async () => {
 })
 
 const settle = (ms = 400) => new Promise((r) => setTimeout(r, ms))
+
+describe("an upgrade to a path nobody takes", () => {
+  it("does not take the process down when its client resets it", async () => {
+    for (let i = 0; i < 20; i++) {
+      const socket = net.connect(port, "localhost", () => {
+        socket.write("GET /zzz HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        setTimeout(() => socket.resetAndDestroy(), i)
+      })
+      socket.on("error", () => {})
+      await new Promise<void>((res) => socket.on("close", () => res()))
+    }
+    expect((await fetch(`http://localhost:${port}/zzz`)).status).toBe(404) // and vitest fails a run with an uncaught error
+  })
+
+  it("is closed once answered, whatever its client does with its own end", async () => {
+    let got = ""
+    const socket = net.connect({ port, host: "localhost", allowHalfOpen: true }, () => socket.write("GET /zzz HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"))
+    socket.on("error", () => {})
+    socket.on("data", (data) => (got += data))
+    await new Promise<void>((res) => socket.on("end", () => res()))
+    expect(got).toContain("404 Not Found")
+    const writes = setInterval(() => socket.write("x"), 20) // refused once nobody reads it any more
+    await new Promise<void>((res) => socket.on("close", () => res()))
+    clearInterval(writes)
+  })
+
+  it("is closed when it is to no URL at all", async () => {
+    const socket = net.connect(port, "localhost", () => socket.write("GET // HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"))
+    socket.on("error", () => {})
+    await new Promise<void>((res) => socket.on("close", () => res()))
+  })
+})
 
 describe("legacy ws.ts transport", () => {
   it("re-registers a watch built from data the handler read", async () => {
@@ -209,13 +241,18 @@ describe("legacy ws.ts transport: the same frames as attachWs (review round 3)",
   })
 
   it("a failed sync pull names the error by its message", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
-    await client.open()
-    client.send({ type: "sync-pull", model: POSTS, checkpoint: null })
-    const frame = await client.waitFor((m) => m.type === "SyncPullResult")
-    expect(frame.success).toBe(false)
-    expect(frame.error).toMatch(/^Model "legacy_posts" is not configured for sync/)
-    await client.close()
+    ws.setSyncPolicy(() => ({ allow: true })) // without one, every pull is Forbidden before the model is looked at
+    try {
+      const client = createWsClient(`ws://localhost:${port}/ws`)
+      await client.open()
+      client.send({ type: "sync-pull", model: POSTS, checkpoint: null })
+      const frame = await client.waitFor((m) => m.type === "SyncPullResult")
+      expect(frame.success).toBe(false)
+      expect(frame.error).toMatch(/^Model "legacy_posts" is not configured for sync/)
+      await client.close()
+    } finally {
+      ws.setSyncPolicy(undefined)
+    }
   })
 })
 

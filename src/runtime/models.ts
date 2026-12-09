@@ -423,7 +423,8 @@ export function filterClientFields<T = any>(model: string, input: T): T {
   }
   if (typeof input === "object") {
     const obj = input as any
-    if (Array.isArray(obj.results)) {
+    // A page has no _id: a document may have a field called `results`, and was sent whole for it.
+    if (Array.isArray(obj.results) && obj._id == null) {
       return { ...obj, results: obj.results.map((d: any) => projectToClientFields(d, allowed)) } as any
     }
     return projectToClientFields(obj, allowed) as any
