@@ -72,7 +72,7 @@ MONGO_DB=my_app_db
 
 Defaults (if unset): `MONGO_URI=mongodb://localhost:27017`, `MONGO_DB=mogobase`. Always set an explicit `MONGO_DB` per app.
 
-For split-origin or SSR deploys, also set `NEXT_MOGOBASE_URL` (or `MOGOBASE_URL` in server code) pointing at the HTTP/WS origin.
+For split-origin or SSR deploys, also set `NEXT_MOGOBASE_URL` (or `MOGOBASE_URL`) to the mogobase server's base URL (`https://api.example.com`, no path). A browser sees it only where the bundler inlines it: in Next.js, list it under `env` in `next.config`. For sync in a browser, pass `syncOptions.wsUrl` instead (see the configuration guide).
 
 ## Step 5 — Wrap your app with MogobaseProvider
 
@@ -120,10 +120,10 @@ that decides allow/filter/transform per-op. **Default-deny**: a model
 without `sync: true` on `defineModel` throws; a request without an
 `allow: true` decision is rejected.
 
-Define the policy once and wire it into both transports:
+Define the policy once, outside `./mogobase/` (offline mode and sync load that folder in the browser, and the policy imports server-side auth), and wire it into both transports:
 
 ```ts
-// mogobase/syncPolicy.ts
+// server/syncPolicy.ts
 import type { SyncPolicy } from "mogobase/server"
 import { getSession } from "./auth"
 
@@ -153,7 +153,7 @@ WebSocket transport (in `server.ts`):
 
 ```ts
 import { attachMogobaseWebSocket } from "mogobase/server"
-import { syncPolicy } from "./mogobase/syncPolicy"
+import { syncPolicy } from "./server/syncPolicy"
 
 attachMogobaseWebSocket(server, "/ws", { syncPolicy, allowedOrigins: "same-origin" })
 ```
@@ -162,7 +162,7 @@ HTTP fallback (in `src/app/api/sync/route.ts`): replace the scaffolded
 placeholder policy with an import of the same module:
 
 ```ts
-import { syncPolicy } from "../../../../mogobase/syncPolicy"
+import { syncPolicy } from "../../../../server/syncPolicy"
 ```
 
 See `mogobase://guide/sync` for the full security model (default-deny

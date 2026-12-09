@@ -69,6 +69,7 @@
     "src/client/api",
     "src/client/server.ts",
     "CHANGELOG.md",
+    "LICENSE",
     "package.json"
   ],
   "peerDependencies": {

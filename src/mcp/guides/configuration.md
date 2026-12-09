@@ -14,7 +14,7 @@ differ, rather than accept or copy every default.
 | `MONGO_DB` | `mogobase` | The default database. |
 | `MOGOBASE_PORT` | `4000` | `mogobase dev` (the standalone server) only. |
 | `MOGOBASE_HOST` (4.3.0) | `127.0.0.1`: this machine only | `mogobase dev` only: the address it listens on. `::` listens on every network interface, `0.0.0.0` on every IPv4 one (a phone, another device or a container reaching it); on an address beyond this machine it also answers requests naming any host (on this machine only, it answers those naming `localhost`, `127.0.0.1`, `[::1]`, `*.localhost` or `NEXT_PUBLIC_HOST`'s host). |
-| `NEXT_MOGOBASE_URL` / `MOGOBASE_URL` | — (a browser uses `window.location` + `/ws`; off-browser `ws://localhost:3000/ws`) | Where client hooks and the sync engines connect when not in a browser (SSR, tests). |
+| `NEXT_MOGOBASE_URL` / `MOGOBASE_URL` | none: a browser uses its own origin (`window.location` + `/ws`), off-browser `ws://localhost:3000/ws` | The hooks: the base URL of a mogobase server on another origin (`https://api.example.com`, no path), live queries at its `/ws` and mutations at its `/api/handlers`; a browser sees it only where the bundler inlines it (Next.js: `NEXT_PUBLIC_*` variables and `env` in `next.config`). The sync engines: read off-browser only (SSR, tests), as a whole WebSocket URL (`wss://api.example.com/ws`); in a browser, pass `syncOptions.wsUrl`. |
 | `NEXT_PUBLIC_HOST` / `HOST` | `http://localhost:3000` | `mogobase dev`: the origin whose pages it answers (4.3.0), besides localhost's. |
 
 ## `attachMogobaseWebSocket(server, path, options)`
@@ -65,7 +65,7 @@ No remote live queries here: neither `authorize` nor the relay.
 
 | Call | Default | Notes |
 | --- | --- | --- |
-| `export const syncPolicy` in a file of `./mogobase/` | none: sync refused | `mogobase dev`'s sync policy, for both its doors (`/api/sync` and `/ws`), as `syncPolicy` above (4.3.0). With more than one file exporting it, none is used (warned). |
+| `export const syncPolicy` in a file of `./mogobase/` | none: sync refused | `mogobase dev`'s sync policy, for both its doors (`/api/sync` and `/ws`), as `syncPolicy` above (4.3.0). With more than one file exporting it, none is used (warned). Keep that file out of the browser's `handlers` loader (it imports server-side auth): define the policy outside `./mogobase/` and re-export it, `export { syncPolicy } from "../server/syncPolicy"`. |
 | `ws.setLiveQueryOptions({ maxSubscriptionsPerSocket, maxConcurrentRunsPerSocket, turnTimeoutMs, maxRerunRows, maxBufferedBytes })` | `32`, `4`, `5000`, `1000`, 1 MiB | attachMogobaseWebSocket's names and defaults (not `refetchMaxWaitMs`: re-runs here are not debounced, so there is no wait to bound). Call before the server takes connections; a later call adds to an earlier one; any other key is ignored with a warning. Every watch here is a change stream of its own. |
 | re-run debounce | `0` ms (fixed) | |
 

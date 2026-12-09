@@ -103,10 +103,10 @@ no field allowlist (every field flows through).
 
 A single policy callback evaluated for every pull/push/watch op. Returns
 `allow`, an optional `filter` (per-user scoping on pull/watch), and an
-optional `transform` (server-owned invariants on push).
+optional `transform` (server-owned invariants on push). Keep it outside `./mogobase/`: offline mode and sync load that folder in the browser, and the policy imports server-side auth (under `mogobase dev`, re-export it from a `./mogobase/` file the browser loader does not import).
 
 ```ts
-// mogobase/syncPolicy.ts
+// server/syncPolicy.ts
 import type { SyncPolicy } from "mogobase/server"
 import { getSession } from "./auth"
 
@@ -137,7 +137,7 @@ Wire the same policy into both transports:
 ```ts
 // server.ts (custom Next.js server)
 import { attachMogobaseWebSocket } from "mogobase/server"
-import { syncPolicy } from "./mogobase/syncPolicy"
+import { syncPolicy } from "./server/syncPolicy"
 
 attachMogobaseWebSocket(server, "/ws", { syncPolicy, allowedOrigins: "same-origin" })
 ```
@@ -145,7 +145,7 @@ attachMogobaseWebSocket(server, "/ws", { syncPolicy, allowedOrigins: "same-origi
 ```ts
 // app/api/sync/route.ts (HTTP fallback — `mogobase install` writes a template
 // you fill in; replace its inline policy with your shared one)
-import { syncPolicy } from "../../../../mogobase/syncPolicy"
+import { syncPolicy } from "../../../../server/syncPolicy"
 ```
 
 Decision contract:

@@ -47,7 +47,7 @@ Defaults that changed, for an app that sets nothing: sync without a `syncPolicy`
 - Fix: a transform that sets `deletedAt` to keep a row alive must throw instead.
 
 **B5. Sync without a `syncPolicy` is refused.** Pull and push answer `Forbidden` and a `sync-subscribe` streams nothing, for every model, through every door mogobase provides (`attachMogobaseWebSocket`, `mogobase dev`, the sync route template); the log says so once (`there is no syncPolicy: sync is refused`). Before, anyone who reached the server could read and write every `sync: true` model.
-- Find: `rg -n 'sync: true' --glob '!node_modules'`; if it matches, `rg -n 'syncPolicy' --glob '!node_modules'` for the policy given to `attachMogobaseWebSocket` and the sync route; under `mogobase dev`, a file in `./mogobase/` exporting `syncPolicy` (the sync guide's `mogobase/syncPolicy.ts`), which it now uses for its `/api/sync` and `/ws`.
+- Find: `rg -n 'sync: true' --glob '!node_modules'`; if it matches, `rg -n 'syncPolicy' --glob '!node_modules'` for the policy given to `attachMogobaseWebSocket` and the sync route; under `mogobase dev`, a file in `./mogobase/` exporting `syncPolicy` (the sync guide re-exports it from `server/syncPolicy.ts`), which it now uses for its `/api/sync` and `/ws`.
 - Fix: give a policy (sync guide). To keep sync open to anyone who reaches the server, as before, say so: `syncPolicy: () => ({ allow: true })`.
 - Verify: a client syncs, and the log has no `there is no syncPolicy` line.
 
