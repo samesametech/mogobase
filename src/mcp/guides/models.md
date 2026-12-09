@@ -326,9 +326,8 @@ a [time-series collection](https://www.mongodb.com/docs/manual/core/timeseries-c
 write-mostly and bucketable by time:
 
 ```ts
-import { defineModel, mutation, PaginationQueryArgs, query, v } from "mogobase/runtime"
+import { defineModel, MongoPaging, mutation, PaginationQueryArgs, query, v } from "mogobase/runtime"
 import { buildFilters } from "mogobase/db"
-import MongoPaging from "mongo-cursor-pagination"
 
 defineModel(
   "sensor_readings",
@@ -395,14 +394,14 @@ existing collection before turning on `timeseries`.
 | Auto sync-checkpoint indexes (`updatedAt`, `deletedAt`, `createdAt`) | Always applied                                   | **Skipped** — sync isn't supported, the metaField+timeField auto-index covers the common access pattern                                                                               |
 | Sync (`sync: true`)                                                  | Allowed                                          | **Forbidden** — `defineModel` throws at registration; `pullChanges`/`pushChanges`/`streamChanges` reject at runtime                                                                   |
 | Update semantics                                                     | Arbitrary                                        | Restricted by MongoDB — can't update `timeField`, `metaField`-as-key, etc. In MongoDB 6.0 only inserts + deletes + non-meta-field updates are reliable; 7.0+ lifts most restrictions. |
-| `_id`                                                                | Auto-generated `ObjectId`                        | Same — `mongo-cursor-pagination` paginates by `_id` correctly                                                                                                                         |
+| `_id`                                                                | Auto-generated `ObjectId`                        | Same — `MongoPaging` pages by `_id` correctly                                                                                                                                          |
 
 ### Pagination and filters
 
 Both work the same as on regular collections:
 
 ```ts
-import MongoPaging from "mongo-cursor-pagination"
+import { MongoPaging } from "mogobase/runtime"
 import { buildFilters } from "mogobase/db"
 
 const result = await MongoPaging.find(db.model("sensor_readings"), {

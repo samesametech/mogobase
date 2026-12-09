@@ -44,7 +44,7 @@ You write handlers once, with plain MongoDB driver calls. On the server they run
 - Node.js 20 or newer.
 - Next.js 14+ (App Router) and React 18+.
 - MongoDB 4.2 or newer, run as a replica set or sharded cluster. Live queries and sync use change streams, which a standalone `mongod` does not provide. A single-node replica set is enough for development.
-- The `mongodb` driver, 6.0 or newer, installed by your app (a peer dependency).
+- The `mongodb` driver, 6.0 or newer, installed by your app (a peer dependency). With a `mongodb+srv://` connection string, use 7.8 or newer, a security fix, which needs Node.js 20.19+ and MongoDB 4.4+; see the [upgrading guide](src/mcp/guides/upgrading.md) (D1).
 
 ## Installation
 
@@ -342,7 +342,7 @@ Caveats:
 - The server loads only `./mogobase/*.ts`. A model whose `sync: true` is declared elsewhere is not syncable on the server, unless you extend `loadHandlers()` in `server.ts`.
 - Don't hard-delete rows of a synced model with a per-tenant `filter`: a delete event carries no document to match the filter, so clients never hear of it.
 - WatermelonDB pulls everything on each cycle, so a first sync of more than about 10K rows per model is slow. RxDB does not have this limit.
-- For paginated handlers that must run in both places, dispatch with `isServer()` between `mongo-cursor-pagination` (server) and the browser-safe `MongoPaging` from `mogobase/runtime` (client). See the [handlers guide](src/mcp/guides/handlers.md).
+- Page with `MongoPaging.find` from `mogobase/runtime`: it reads a MongoDB collection a page at a time by an index, and an offline store whole, so one paginated handler runs in both places. See the [handlers guide](src/mcp/guides/handlers.md).
 
 The [sync guide](src/mcp/guides/sync.md) covers the wire protocol, conflict resolution and the rest of the security model.
 
@@ -467,7 +467,7 @@ Known limits:
 
 | Import | Use from | Contents |
 | --- | --- | --- |
-| `mogobase/runtime` | handler files (isomorphic) | `query`, `mutation`, `internalQuery`, `internalMutation`, `defineModel`, `v`, `filterClientFields`, `isServer`, `isClient`, `MongoPaging` (a browser-safe `mongo-cursor-pagination`) |
+| `mogobase/runtime` | handler files (isomorphic) | `query`, `mutation`, `internalQuery`, `internalMutation`, `defineModel`, `v`, `filterClientFields`, `isServer`, `isClient`, `MongoPaging` (cursor pages, on the server and offline) |
 | `mogobase/provider` (or `mogobase`) | client | `MogobaseProvider`, `useMogobase` |
 | `mogobase/hooks` | client | `useQuery`, `useMutation`, `usePaginatedQuery`, the same hooks the installer copies |
 | `mogobase/server` | server only | `attachMogobaseWebSocket`, `runQuery` / `runMutation` for the route, `SyncPolicy` and other types |

@@ -374,24 +374,7 @@ const syncOptions = useMemo(() => ({ batchSize: 500 }), [])
 
 ## Pagination in sync handlers
 
-Sync-mode handlers run on both server (real Mongo) and client (RxDB / WatermelonDB adapter). Server-side pagination via `mongo-cursor-pagination` doesn't run in the browser — it depends on Node-only Mongo internals. `mogobase/runtime` ships two helpers for this case:
-
-- `isServer()` — `typeof window === "undefined"` runtime check.
-- `MongoPaging` — browser-safe polyfill of `mongo-cursor-pagination`'s `MongoPaging.find(col, params)`. Same return shape; cursor tokens are `base64url(JSON.stringify(value))`. Works against any `find(filter).toArray()`-shaped collection.
-
-Pattern:
-
-```ts
-import {
-  query, v, PaginationQueryArgs,
-  isServer, MongoPaging as MongoPagingPolyfill,
-} from "mogobase/runtime"
-import MongoPaging from "mongo-cursor-pagination"
-
-const Pager = isServer() ? (MongoPaging as any) : MongoPagingPolyfill
-```
-
-See `mogobase://guide/handlers` ("Isomorphic handlers") for the full example.
+Sync-mode handlers run on both the server (real MongoDB) and the client (RxDB / WatermelonDB adapter). Page them with `MongoPaging.find` from `mogobase/runtime`, which reads a MongoDB collection a page at a time and an offline store whole, with the same answer: one handler, no `isServer()` switch. See `mogobase://guide/handlers` ("Paginated queries") for the example and what each side does.
 
 ## Edge cases
 

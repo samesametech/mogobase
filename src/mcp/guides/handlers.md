@@ -265,56 +265,20 @@ mutation("publishPost", {
 
 ## Paginated queries
 
-Use the exported `PaginationQueryArgs` helper for cursor-based args — pairs with `usePaginatedQuery` on the client. The return shape must match `{ results, hasNext, hasPrevious, next, previous }` (the contract of `mongo-cursor-pagination`).
-
-### Online-only handlers
-
-If the handler is only ever exercised on the server (pure `online={true}` apps), import `mongo-cursor-pagination` directly:
+Use the exported `PaginationQueryArgs` helper for cursor-based args — pairs with `usePaginatedQuery` on the client — and page with `MongoPaging.find` from `mogobase/runtime`. It answers the shape the hook reads, `{ results, hasNext, hasPrevious, next, previous }`, on the server and in the browser alike, so one handler serves online, offline and sync mode:
 
 ```ts
-import { query, v, PaginationQueryArgs } from "mogobase/runtime"
-import MongoPaging from "mongo-cursor-pagination"
-
-query("listPosts", {
-  args: v.object({ authorId: v.string().optional(), paginationOpts: PaginationQueryArgs }),
-  handler: async (args, { db, watch }) => {
-    const filter: any = {}
-    if (args.authorId) filter.authorId = args.authorId
-
-    // Trigger a refetch whenever any post changes. The server will re-run this
-    // handler with paginationOpts.limit set to however many rows the client has
-    // loaded (initial pageSize + any loadNext or loadPrevious calls).
-    watch("posts")
-
-    // The client's options first, the handler's own last: a key the client may set never replaces one of these.
-    return await MongoPaging.find(db.model("posts").collection, {
-      ...args.paginationOpts,
-      query: filter,
-      paginatedField: "_id",
-    })
-  },
-})
-```
-
-### Isomorphic handlers (sync / offline mode)
-
-Handlers that run on both server (real Mongo) and client (RxDB / WatermelonDB adapter) — i.e. anything in offline mode or `online={true} sync={true}` mode — can't use `mongo-cursor-pagination` directly: the package depends on Node-only Mongo internals and BSON. Mogobase ships a browser-safe polyfill of `MongoPaging.find` from `mogobase/runtime`. Dispatch on `isServer()`:
-
-```ts
-import {
-  query, v, PaginationQueryArgs,
-  isServer, MongoPaging as MongoPagingPolyfill,
-} from "mogobase/runtime"
-import MongoPaging from "mongo-cursor-pagination"
-
-const Pager: { find: (col: any, params: any) => Promise<any> } =
-  isServer() ? (MongoPaging as any) : MongoPagingPolyfill
+import { query, v, PaginationQueryArgs, MongoPaging } from "mogobase/runtime"
 
 query("listPosts", {
   args: v.object({ authorId: v.string().optional(), paginationOpts: PaginationQueryArgs }),
   handler: async ({ authorId, paginationOpts }, { db, watch }) => {
+    // Re-run whenever a post changes: the server re-reads the window the client has loaded
+    // (initial pageSize + any loadNext or loadPrevious calls).
     watch("posts")
-    return Pager.find(db.model("posts"), {
+
+    // The client's options first, the handler's own last: a key the client may set never replaces one of these.
+    return MongoPaging.find(db.model("posts"), {
       ...paginationOpts,
       query: { ...(authorId ? { authorId } : {}), deletedAt: null },
       paginatedField: "_id",
@@ -323,16 +287,26 @@ query("listPosts", {
 })
 ```
 
-**Spread the client's `paginationOpts` first and the handler's own keys after it**, and declare them with `PaginationQueryArgs`, which lets through only a page's options; never `v.any()`, whose `query` would take the place of the handler's. The same goes for filters: declare the fields a client may filter on (`authorId: v.string()`) rather than take a filter object. Hide fields with `clientFields` and `filterClientFields`, not with the pager's `fields`, which `sortCaseInsensitive` leaves out.
+**Spread the client's `paginationOpts` first and the handler's own keys after it**, and declare them with `PaginationQueryArgs`, which lets through only a page's options; never `v.any()`, whose `query` would take the place of the handler's. The same goes for filters: declare the fields a client may filter on (`authorId: v.string()`) rather than take a filter object. Hide fields with `clientFields` and `filterClientFields`, the allowlist sync reads too, rather than with the pager's `fields`.
 
-Behavior of the polyfill:
+On a MongoDB collection (the server; 4.4.0, where it was mongo-cursor-pagination's job):
 
-- Operates on any `find(filter).toArray()`-shaped collection — both `RxMongoAdapter` and `WatermelonMongoAdapter` qualify.
-- Returns the same `{ results, previous, next, hasPrevious, hasNext }` shape as upstream.
-- Cursor tokens are `base64url(JSON.stringify(value))`. Tokens issued by the server (BSON-encoded EJSON) and the polyfill (plain JSON) are **not interchangeable** within a single paginated query — but each side stays consistent within its own page sequence, which is what the hook needs.
-- Pulls the full matched set into memory then sorts/filters/slices in JS. Adequate for the per-user datasets typical in offline / sync flows; do not use the polyfill on the server against million-row collections.
+- It asks MongoDB for one page: the rows after the cursor, sorted on `paginatedField` then `_id`, limited to the page and one more row (to tell `hasNext`). Index what you page by: `_id` needs nothing; another field wants `{ <field>: 1, _id: 1 }` in the model's `indexSpecs`, or MongoDB sorts every matching row for each page.
+- A page holds 1 to 300 rows: `limit`, 50 when it is not a number.
+- Rows come in MongoDB's sort order: a missing value and `null` are one value, the lowest; ties go by `_id`. Keep the field one type (numbers, dates or strings): a range query compares within a type.
+- `sortCaseInsensitive` reads through an aggregation (`$toLower` of the field), which sorts every matching row in memory on each page and re-run: the handler sets it, for a collection small enough (`PaginationQueryArgs` takes it from no client, 4.4.0). `fields` is a MongoDB projection: `_id` comes unless `_id: 0`.
+- A `v.decimal128()` field pages by value.
+- A token carries the row's `paginatedField` value whole, in `base64url(EJSON)` a client can read, as mongo-cursor-pagination's did: page by a field every reader may see. `fields` takes the field, or a part of it, out of the rows, never out of the tokens.
+- Tokens are mongo-cursor-pagination's: a handler moved from it keeps the cursors its clients hold. A token it cannot read is an error, never the first page again.
+- It reads tokens with the app's own MongoDB driver, so `mogobase/db` must be loaded in the process (it always is in a mogobase server).
 
-The handler hardcodes `paginatedField: "_id"`: that is the source of truth for the sort field. `PaginationQueryArgs` takes none from the client (4.3.0; `usePaginatedQuery` accepts the option and sends nothing). Pick one field per handler and stick with it, or name those a client may choose: `PaginationQueryArgs.extend({ paginatedField: v.enum(["createdAt", "name"]).optional() })`.
+On an offline store (`RxMongoAdapter`, `WatermelonMongoAdapter`, any `find(filter).toArray()`):
+
+- It reads every matching row, then sorts and slices in JS: fine for one user's data, never a stand-in for the server.
+- Tokens are `base64url(JSON)`. They do not mix with the server's within one paginated query, but each side stays consistent within its own page sequence, which is what the hook needs.
+- `limit` is any number, 1 at least.
+
+The handler hardcodes `paginatedField: "_id"`: that is the source of truth for the sort field. `PaginationQueryArgs` takes none from the client (4.3.0; `usePaginatedQuery` accepts the option and sends nothing). Pick one field per handler and stick with it, or name those a client may choose: `PaginationQueryArgs.extend({ paginatedField: v.enum(["createdAt", "name"]).optional() })`. `sortCaseInsensitive` likewise comes from the handler (`{ ...paginationOpts, query, paginatedField: "name", sortCaseInsensitive: true }`), or from a client only through `PaginationQueryArgs.extend({ sortCaseInsensitive: v.boolean().optional() })` on a collection small enough to sort whole for every page.
 
 If the handler enriches rows from other collections (e.g., `post.category`), call `ctx.watch("categories")` too — every watched collection triggers a full refetch on change, so category-name edits propagate into the rendered posts.
 

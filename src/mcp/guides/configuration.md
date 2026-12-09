@@ -120,7 +120,7 @@ No remote live queries here: neither `authorize` nor the relay.
 
 | What | Value |
 | --- | --- |
-| Rows per page of a paginated re-run | 300 (mongo-cursor-pagination's `MAX_LIMIT`) |
+| Rows per page of a paginated re-run | 300 (`MongoPaging`'s largest page) |
 | A change stream counts as open | after its first `resumeTokenChanged`, or 10 s |
 | Watch / stream / sync-stream retries | 1 s, doubling to 30 s; a stream that lived 60 s forgets earlier failures |
 | Shared stream: reopen coalescing (`serverSideWatchFilters`) | 50 ms |

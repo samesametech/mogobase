@@ -298,7 +298,7 @@ A non-timeseries collection with the same name already exists in MongoDB —
 a warning in the server log. Drop or rename the existing collection, then
 restart the server.
 
-## Time-series: `mongo-cursor-pagination` returns empty results
+## Time-series: `MongoPaging` returns empty results
 
 `buildFilters` injects `{deletedAt: null}` into every query. On a time-series
 collection the `deletedAt` field is never written, but `{deletedAt: null}`

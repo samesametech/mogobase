@@ -5,7 +5,7 @@ Complete flow for adding mogobase to a Next.js project.
 ## Prerequisites
 
 - Next.js 14+ (App Router).
-- Node 20+.
+- Node 20+ (20.19+ with the MongoDB driver 7, which an app on `mongodb+srv://` needs: upgrading guide, D1).
 - A reachable MongoDB instance (local or remote).
 
 ## Step 1 — Install packages
