@@ -326,6 +326,10 @@ a [time-series collection](https://www.mongodb.com/docs/manual/core/timeseries-c
 write-mostly and bucketable by time:
 
 ```ts
+import { defineModel, mutation, PaginationQueryArgs, query, v } from "mogobase/runtime"
+import { buildFilters } from "mogobase/db"
+import MongoPaging from "mongo-cursor-pagination"
+
 defineModel(
   "sensor_readings",
   v.object({
@@ -355,12 +359,12 @@ mutation("recordReading", {
 })
 
 query("listReadings", {
-  args: v.object({ sensorId: v.string(), paginationOpts: v.any().optional() }),
+  args: v.object({ sensorId: v.string(), paginationOpts: PaginationQueryArgs }),
   handler: async (args, { db }) => {
     return await MongoPaging.find(db.model("sensor_readings"), {
+      ...args.paginationOpts,
       query: buildFilters({ sensorId: args.sensorId }),
-      limit: 50,
-      ...(args.paginationOpts || {}),
+      paginatedField: "_id",
     })
   },
 })
@@ -433,13 +437,19 @@ await db.model("users").findOne({ _id: new Id(someIdString) })
 
 ## buildFilters
 
-`buildFilters` (from `mogobase/db`) converts a client-style filter object into a MongoDB filter — handles `$eq`, `$in`, `$gt`, array filters, etc. Useful for pagination / search query handlers.
+`buildFilters` (from `mogobase/db`) converts a flat filter object into a MongoDB filter: a key is a field, or a field and an operator (`createdAt_gte`, `status_in`, `name_contains`), and `AND` / `OR` take lists of such objects. Useful for pagination / search query handlers. Every condition holds, and all of a list member's (4.3.0): for "name or email", give each its own member, `OR: [{ name_contains: q }, { email_contains: q }]`. An empty string drops its condition.
 
 ```ts
 import { buildFilters } from "mogobase/db"
 // ...
-const filter = buildFilters({ authorId: "u1", tags: { $in: ["react"] } })
+const filter = buildFilters({ authorId: "u1", tags_in: ["react"] })
 await db.model("posts").find(filter).toArray()
+```
+
+**Keep who may see what outside it**: a condition that decides access goes beside the filter the client asked for, never into the same object.
+
+```ts
+const filter = { $and: [buildFilters(args.filter), { organizationId: user.organizationId }] }
 ```
 
 ## DataLoader batching
@@ -461,7 +471,7 @@ query("listPostsWithAuthors", {
 })
 ```
 
-Create the loader **outside** the handler (module scope) so batching works across requests. Or use a per-request loader if the user scopes matter.
+Create the loader once, outside the handler (module scope). It reads the ids asked for in one tick with one query, and keeps nothing: each load reads what is stored now (since 4.3.0; before, a loader answered a row as it first read it for as long as it lived). It knows nothing of who is asking: check that they may see a row before you return it.
 
 Ids may be strings (prefixed ULIDs such as `usr_01H…`), ObjectIds, or 24-hex strings. A 24-hex string is looked up both as an ObjectId and as the string itself; if a collection holds both, the ObjectId row wins. It reads through `DB.model(model)` — the default database, without a request's resolver. Set `MOGOBASE_DEBUG=1` to log each batch.
 

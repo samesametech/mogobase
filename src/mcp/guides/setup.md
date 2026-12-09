@@ -155,7 +155,7 @@ WebSocket transport (in `server.ts`):
 import { attachMogobaseWebSocket } from "mogobase/server"
 import { syncPolicy } from "./mogobase/syncPolicy"
 
-attachMogobaseWebSocket(server, "/ws", { syncPolicy })
+attachMogobaseWebSocket(server, "/ws", { syncPolicy, allowedOrigins: "same-origin" })
 ```
 
 HTTP fallback (in `src/app/api/sync/route.ts`): replace the scaffolded

@@ -46,8 +46,10 @@ Behavior:
 
 ## Security model
 
-Three layers, all enforced server-side. Pick the ones you need; defaults are
-secure (default-deny).
+Enforced server-side. A model syncs only if it is declared `sync: true`; **who
+may sync it is the policy's to say, and without a policy nobody may** (a warning
+says so once). Give one, on both transports; to open sync to anyone who reaches
+the server, say so: `syncPolicy: () => ({ allow: true })`.
 
 ### 1. Default-deny model allowlist
 
@@ -137,7 +139,7 @@ Wire the same policy into both transports:
 import { attachMogobaseWebSocket } from "mogobase/server"
 import { syncPolicy } from "./mogobase/syncPolicy"
 
-attachMogobaseWebSocket(server, "/ws", { syncPolicy })
+attachMogobaseWebSocket(server, "/ws", { syncPolicy, allowedOrigins: "same-origin" })
 ```
 
 ```ts
@@ -173,10 +175,23 @@ Behavior:
   stream `$match` pipeline (`{userId: x}` → `[{$match: {"fullDocument.userId": x}}]`)
   so MongoDB only notifies for docs in scope. Don't emulate filtering in the
   transform — it must run in the database.
-- `transform(doc, existing)` runs once per pushed row. Throw to reject — the
-  row is treated as a conflict and the existing server doc is returned to the
-  client unchanged. Return value (or `next` if you return `undefined`) becomes
-  the persisted shape after a defensive re-strip against `clientFields`.
+- `transform(doc, existing)` runs once per pushed row. Throw to reject: the
+  row is treated as a conflict, and nothing is written. Its return value (or
+  `doc` if you return `undefined`) becomes the persisted shape after a defensive
+  re-strip against `clientFields`. `doc` is what would be stored (4.3.0), but for
+  the client's own `updatedAt`, and `createdAt` of a new row: a stored row's
+  `createdAt` is its own, a client's deletion has both `_deleted: true` and a
+  `deletedAt`, and without
+  `clientFields` a key that is a path (`"billing.plan"`) is dropped. Deleting is
+  refused by throwing; a `deletedAt` the transform sets is not used. The write
+  lands only if the stored row is still the `existing` it was given; changed
+  meanwhile, the row is a conflict.
+- **A conflict shows the client only what a pull would**: the stored row
+  through the policy's `pull` filter and `clientFields` (4.3.0). A row it may
+  not pull is not written and not shown. A route of your own that calls
+  `pushChanges` passes
+  `pullFilter: () => pullableFilter(syncPolicy, model, headers)`
+  (from `mogobase/server/sync`).
 - Policy throws are caught and treated as `{allow: false}` — fail-closed.
 
 ### 4. Server-owned timestamps
@@ -307,9 +322,9 @@ Default: server wins. The push handler compares the assumed-master
 the server's row is returned in the `conflicts` array and the client merges
 it into its local store on the next pull.
 
-A policy `transform` that throws also produces a conflict — the existing
-server row is returned, and the client's tampered write is rejected without
-modifying storage.
+A policy `transform` that throws also produces a conflict: the client's write
+is rejected without modifying storage, and the stored row is returned if the
+client may pull it.
 
 To customize on the client:
 

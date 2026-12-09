@@ -33,6 +33,14 @@ The handler didn't register. Check:
 - `query("name", …)` is called at module scope (not inside a function).
 - No typo mismatch between the registered name and the one passed to `useQuery("name")`.
 
+## Remote live queries (`mogobase/relay`) do not answer
+
+- **The browser's socket is refused with 401 or 503.** The relay's `accept` returned `null` (401) or threw (503, and the log has `[mogobase/relay] a connection could not be checked`).
+- **Live queries end with `Unauthorized`.** The owner refused the person's token (its `authorize` returned `null`, a caller with no `id`, or an `expiresAt` that is missing or past: it is in milliseconds), or the relay's `token()` answered `null`.
+- **Nothing arrives, and no error.** The relay cannot reach the owner, and keeps trying: the log has `[mogobase/relay] no connection to <url>, trying again:` with the reason, once per outage. A `503` there is the owner's `authorize` throwing; a `404` or `400`, a `url` without the owner's path.
+- **`Query X not found` for a query the owner has.** The relay's route has no owner for the name, or the owner's `allow` does not answer `true` for it. The two read the same on purpose.
+- **Every live query reconnects every few minutes.** The token is not renewed in time: `token()` throws (the log has `no new token for <url>`) or keeps answering a token too near its end.
+
 ## "Handler X already exists"
 
 Double registration. Two handlers with the same name in two files (or the same file imported twice from different paths). Check for duplicate `./mogobase/*.ts` entries.
@@ -110,7 +118,7 @@ For watermelon, swap to `import WatermelonClientDB from "mogobase/client-db/wate
 
 ## Paginated query: custom `paginatedField` not sorting
 
-The server no longer tracks per-window boundaries — the handler's own `MongoPaging.find` call controls sort order. If a different `paginatedField` isn't being honored, confirm the handler passes it to `MongoPaging.find` and that the client hook's `paginationData.paginatedField` matches. The `paginatedField` option on `ctx.watch` is no longer consumed; it's safe to remove.
+The handler's own `MongoPaging.find` call says which field orders the rows: `paginatedField: "createdAt"` there. `PaginationQueryArgs` takes none from the client (4.3.0). Where the client is to choose, name the fields it may: `PaginationQueryArgs.extend({ paginatedField: v.enum(["createdAt", "name"]).optional() })`, each of them one the client may see, since a cursor holds its value. The `paginatedField` option on `ctx.watch` is no longer consumed; it's safe to remove.
 
 ## Offline: tab B doesn't see writes from tab A
 
@@ -133,9 +141,10 @@ loads only `./mogobase/`; extend the loader if you split the folders.
 
 ## Sync: client gets 403 / `Forbidden` on every pull or push
 
-The `SyncPolicy` denied the request. Default-deny means a missing or
-mis-wired policy returns `Forbidden` for everything. Check:
+The `SyncPolicy` denied the request (the sync route `mogobase install` copies
+denies everything until you replace its policy). Check:
 
+0. There is a policy at all: without one, sync is refused for every model (since 4.3.0), and the log says `there is no syncPolicy` once. Under `mogobase dev`, export it as `syncPolicy` from a file in `./mogobase/` (one file only).
 1. The policy is wired into both transports — `attachMogobaseWebSocket(server, "/ws", { syncPolicy })` in `server.ts` AND the same policy imported in `app/api/sync/route.ts`.
 2. The policy returns `{allow: true}` for the model in question. Default behavior for unknown models should be `{allow: false}` — make sure the model name matches exactly.
 3. The session lookup inside the policy is finding the user. Better-auth and similar libraries accept either a Node `IncomingMessage` headers object or a WHATWG `Headers` instance, but only when called with the right signature; an undefined/empty session means `{allow: false}`.
@@ -169,9 +178,9 @@ transform: (doc, existing) => {
 }
 ```
 
-Throwing inside `transform` is the kill switch — the row is treated as a
-conflict, the server's existing version is returned, and storage is not
-touched.
+Throwing inside `transform` is the kill switch: the row is treated as a
+conflict and storage is not touched. The client gets the stored version if it
+may pull it.
 
 ## Mutation throws `[mogobase] Validation failed for <model>.<op>`
 

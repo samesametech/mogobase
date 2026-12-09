@@ -214,7 +214,7 @@ What you get:
 
 #### Securing sync (`SyncPolicy`)
 
-Every pull / push / watch goes through a `SyncPolicy` callback you wire into both transports. Defaults are secure (default-deny). Define the policy once and import it from both places:
+Every pull / push / watch goes through a `SyncPolicy` callback you wire into both transports. **Always give one**: without it, sync is refused (since 4.3.0; before, anyone who reached the server could read and write every `sync: true` model). Under `mogobase dev`, export it as `syncPolicy` from a file in `./mogobase/`. Define the policy once and import it from both places:
 
 ```ts
 // mogobase/syncPolicy.ts
@@ -254,7 +254,7 @@ attachMogobaseWebSocket(server, "/ws", { syncPolicy })
 import { syncPolicy } from "../../../../mogobase/syncPolicy"
 ```
 
-`filter` is merged into the pull WHERE clause and translated to a change-stream `$match` pipeline — MongoDB only sends notifications for in-scope docs. `transform(doc, existing)` runs once per pushed row; throw to reject (the server's existing doc is returned as a conflict). Combine with `clientFields` on `defineModel` so server-only fields never ship and the push payload is allowlisted.
+`filter` is merged into the pull WHERE clause and translated to a change-stream `$match` pipeline — MongoDB only sends notifications for in-scope docs. `transform(doc, existing)` runs once per pushed row; throw to reject (the stored row is returned as a conflict, if the client may pull it). Combine with `clientFields` on `defineModel` so server-only fields never ship and the push payload is allowlisted.
 
 Caveats:
 
@@ -312,15 +312,15 @@ Handlers can read and write across multiple databases — same cluster (per-tena
 
 ### Per-tenant database from request headers
 
-Register a resolver once at boot. It runs at the handler entry boundary, picks a database name from the request headers, and `ctx.db` is bound to that DB for the rest of the request — including recursive `ctx.runQuery` / `ctx.runMutation` calls (the resolver does not re-run).
+Register a resolver once at boot. It runs at the handler entry boundary, picks a database name from what it can verify of the request headers (never from a name the client sent as it is), and `ctx.db` is bound to that DB for the rest of the request — including recursive `ctx.runQuery` / `ctx.runMutation` calls (the resolver does not re-run).
 
 ```ts
 // server.ts (or a module imported by it)
 import DB from "mogobase/db"
 
 DB.setRequestResolver(async ({ headers }) => {
-  const tenantId = headers?.["x-tenant-id"]
-  return tenantId ?? null   // null → fall back to MONGO_DB default
+  const session = await sessionOf(headers.get("cookie"))
+  return session ? `tenant_${session.tenantId}` : null   // null → fall back to MONGO_DB default
 })
 ```
 
@@ -402,6 +402,7 @@ query("recentEvents", {
 | `MONGO_URI`          | `mongodb://localhost:27017` | MongoDB connection string                    |
 | `MONGO_DB`           | `mogobase`                  | Database name                                |
 | `MOGOBASE_PORT`      | `4000`                      | Port for the standalone `mogobase dev` server |
+| `MOGOBASE_HOST`      | `127.0.0.1`                 | Address `mogobase dev` listens on            |
 | `NEXT_MOGOBASE_URL`  | *(same-origin)*             | Override client WS/HTTP base URL             |
 | `MOGOBASE_URL`       | *(same-origin)*             | SSR override for the same                    |
 
@@ -446,6 +447,42 @@ when it changes, every mogobase socket (live queries and sync) reconnects, in ev
 client socket reconnects on a jittered backoff (0.5–1 s, up to 15–30 s), and at once when the tab
 comes back online or into view.
 
+### Live queries another app owns (4.3.0)
+
+An app without a database can show another app's live queries, in the name of the person at the
+browser. Its browsers and hooks change nothing: its own server passes each query on.
+
+```ts
+// The owner: the app with the database and the handlers
+attachMogobaseWebSocket(server, "/ws-remote", {
+  authorize: async (token) => {
+    const pass = await verifyPass(token) // null refuses (401), a throw is an outage (503)
+    return pass && {
+      id: `${pass.org}/${pass.userId}`, // who, and where: everything that decides what they may see
+      expiresAt: pass.expiresAt,
+      allow: (name) => REMOTE_QUERIES.has(name),
+      run: (fn) => caller.run(pass, fn), // an AsyncLocalStorage, around every run
+    }
+  },
+})
+
+// The relay: the app without one (it needs no MongoDB)
+import { attachMogobaseRelay } from "mogobase/relay"
+
+attachMogobaseRelay(server, "/ws", {
+  accept: async (req) => { // asked again before every token
+    const session = await sessionOf(req.headers.cookie)
+    if (!session) return null
+    const orders = { url: "wss://orders.internal/ws-remote", token: () => passFor(session) }
+    return (name) => (name.startsWith("orders.") ? orders : null)
+  },
+})
+```
+
+Tokens are renewed on the open connection, an owner that restarts shows no error, and one that
+refuses the person ends their live queries. The legacy `mogobase dev` transport does not have this.
+See `mogobase://guide/remote` (source `src/mcp/guides/remote.md`).
+
 ### Practical capacity
 
 Approximate ceilings on a single Node process backed by a moderately sized
@@ -475,6 +512,7 @@ MongoDB cluster (M30+):
 | `mogobase/provider`    | client         | `MogobaseProvider`, `useMogobase`                      |
 | `mogobase/server`      | server only    | Lower-level registration + `runQuery` / `runMutation`  |
 | `mogobase/server/sync` | server only    | `pullChanges`, `pushChanges`, `streamChanges` for the `/api/sync` HTTP fallback or custom transports |
+| `mogobase/relay`       | server only    | `attachMogobaseRelay`: live queries another app answers. Needs no MongoDB. |
 | `mogobase/sync-types`  | isomorphic     | Wire-protocol types: `SyncDoc`, `SyncOptions`, `SyncHandle` |
 | `mogobase/db`          | server only    | `MogobaseDB` singleton and `Id` / `buildFilters`       |
 | `mogobase/client-db`   | client only    | RxDB-backed `ClientDB` singleton — `import` and pass as `clientDB` prop. Requires `rxdb` peer dep. |
@@ -545,7 +583,8 @@ Guides are served as `mogobase://guide/<slug>` (markdown). Clients can read them
 | `mogobase://guide/scaling` | Shared change streams, debounce, backpressure, pool sizing, capacity, one socket per tab. |
 | `mogobase://guide/configuration` | Every option, environment variable and default, and how to choose values for a project. |
 | `mogobase://guide/protocol` | Every `/ws` message and frame: live queries, many subscriptions per socket (`sid`), `unsubscribe`, sync. |
-| `mogobase://guide/upgrading` | What changes in each release: every breaking change of a major (3.x → 4.0.0) and the optional steps of a minor (4.1.0 → 4.2.0), each with how to find it in an app, the fix or adoption, what to check. |
+| `mogobase://guide/remote` | Live queries another app answers: `authorize` on the app with the database, `mogobase/relay` on the app without one. |
+| `mogobase://guide/upgrading` | What changes in each release: every breaking change of a major (3.x → 4.0.0) and the optional steps of a minor (4.2.0 → 4.3.0), each with how to find it in an app, the fix or adoption, what to check. |
 
 ### Prompts
 

@@ -50,7 +50,7 @@ The second parameter of every handler is `ctx` with these fields:
 | `runQuery(name, args)` | queries + mutations | Call another query handler. Internal names must be prefixed: `runQuery("internal.foo", args)`. |
 | `runMutation(name, args)` | queries + mutations | Call another mutation handler. |
 | `headers` | queries + mutations | Incoming request headers (from the HTTP POST or the WebSocket upgrade). Use for auth. `ctx.headers.get(name)` works on every transport: over HTTP it is the route's Fetch `Headers`, over both WebSocket transports a `headerView` (a real Fetch `Headers` copy that also carries Node's plain lowercase keys, so `ctx.headers.cookie` works too, and auth libraries that want a `Headers` take it). On the WebSocket each run gets its own copy, shared with that run's DB resolver call: a write to it stays with the run. So do not key a cache by the headers object (it is new every run) — key it by the value that identifies the session (`ctx.headers.get("cookie")`, the authorization header). |
-| `watch(modelName, filterOrPipeline?, options?)` | **queries only** | Opt into live-query semantics. When called, the server keeps a MongoDB change stream open and pushes updates on the open WebSocket to this query subscription. Both `useQuery` and `usePaginatedQuery` trigger a fresh handler run on every passing change-stream event — `usePaginatedQuery` re-runs the handler with the loaded window as the `limit` and pushes a new `PaginatedQueryResult`. |
+| `watch(modelName, filterOrPipeline?, options?)` | **queries only** | Opt into live-query semantics. The filter is read when the watch opens: to watch other values, pass a new filter (a list in it changed in place is not seen). When called, the server keeps a MongoDB change stream open and pushes updates on the open WebSocket to this query subscription. Both `useQuery` and `usePaginatedQuery` trigger a fresh handler run on every passing change-stream event — `usePaginatedQuery` re-runs the handler with the loaded window as the `limit` and pushes a new `PaginatedQueryResult`. |
 | `useDatabase(dbName)` | **server only** | Returns a `MogobaseDB` view bound to a different database **on the same cluster**. Carries schemas, indexes, and (in mutations) autoStamp + `dbValidation`. See "Multi-database access". |
 | `useRawDatabase(name)` | **server only** | `Promise<Db>`. Returns the raw MongoDB driver `Db` for a connection registered via `DB.registerDatabase(name, …)` — typically a different cluster (analytics, legacy). No autoStamp, no schema awareness. |
 
@@ -77,6 +77,8 @@ Accepted shapes:
 - **Omitted** — unfiltered watch. The handler re-runs on every change to the collection.
 
 Filter operators the JS matcher does not support (`$expr`, `$elemMatch`) are fine: such a watch gets a change stream of its own, with your filter as its `$match`, evaluated by MongoDB. It costs one open change stream per subscription instead of a share of the hub's, so prefer the supported operators on hot collections. Inside a bare filter's `$expr`, write change-event paths: `$fullDocument.total`, not `$total` — the filter's plain fields are prefixed for you, its `$expr` is not. `$where`, `$text` and `$near` cannot run in a change stream at all: such a watch watches the whole collection (every write to it re-runs the query), with a warning.
+
+Regular expressions (`$regex`, a `RegExp` value) in a watch on the shared stream are ignored since 4.3.0: the rest of the filter still narrows it. A watch with nothing else in its filter re-runs on every write to its collection. What the query itself reads is unchanged.
 
 **Watches follow the data.** Every run of a subscription — the first, each re-run, each loaded page — registers its watches afresh, and after the run succeeds the server diffs them against the ones it has open: new ones open, dropped ones close, unchanged ones stay open (no stream churn). So a watch built from data the handler read is safe and stays current — and when a re-run opens a watch it did not have, the subscription runs once more after it opens, so a write between that run's read and the new watch is not missed:
 
@@ -110,17 +112,19 @@ Handlers can read and write across multiple databases on the same cluster, and r
 
 ### Pattern 1 — Per-request resolver (auto-tenant)
 
-Register once at boot. The resolver runs at the handler entry boundary, picks a database name from the headers (e.g. tenant id from a JWT), and `ctx.db` is bound to that DB for the rest of the request — including recursive `ctx.runQuery` / `ctx.runMutation` calls (the resolver does not re-run).
+Register once at boot. The resolver runs at the handler entry boundary, picks a database name from what it can verify of the headers (a session cookie, a signed token), and `ctx.db` is bound to that DB for the rest of the request — including recursive `ctx.runQuery` / `ctx.runMutation` calls (the resolver does not re-run).
 
 ```ts
 // server.ts (or any module imported at boot)
 import DB from "mogobase/db"
 
 DB.setRequestResolver(async ({ headers }) => {
-  const tenantId = headers?.["x-tenant-id"]
-  return tenantId ?? null   // null → fall back to MONGO_DB default
+  const session = await sessionOf(headers.get("cookie"))
+  return session ? `tenant_${session.tenantId}` : null   // null → fall back to MONGO_DB default
 })
 ```
+
+Never return a name a client sent as it is (`x-tenant-id`): any client can send any other tenant's. Check it against the session first.
 
 After this is registered, every existing handler reads/writes against the tenant DB without code changes:
 
@@ -133,7 +137,7 @@ query("listPosts", {
 
 Resolver semantics:
 
-- Async; receives `{ headers }` as a `headerView` from every door (HTTP or WebSocket): a real Fetch `Headers` copy carrying the plain lowercase keys too, so `headers["x-tenant-id"]` and `headers.get("x-tenant-id")` both work, and so does `instanceof Headers`. Before 4.0.0 it got whatever the door passed — a Fetch `Headers` over HTTP, a plain object over attachWs — so a resolver written for one read nothing on the other.
+- Async; receives `{ headers }` as a `headerView` from every door (HTTP or WebSocket): a real Fetch `Headers` copy carrying the plain lowercase keys too, so `headers["cookie"]` and `headers.get("cookie")` both work, and so does `instanceof Headers`. Before 4.0.0 it got whatever the door passed — a Fetch `Headers` over HTTP, a plain object over attachWs — so a resolver written for one read nothing on the other.
 - Returns a string → bind a `MogobaseDBView` for that DB on the default cluster.
 - Returns `null` / `undefined` → keep the default singleton (`MONGO_DB`).
 - Throws → surfaced to the caller as `DB resolver threw <err>`.
@@ -272,7 +276,7 @@ import { query, v, PaginationQueryArgs } from "mogobase/runtime"
 import MongoPaging from "mongo-cursor-pagination"
 
 query("listPosts", {
-  args: PaginationQueryArgs.extend({ authorId: v.string().optional() }),
+  args: v.object({ authorId: v.string().optional(), paginationOpts: PaginationQueryArgs }),
   handler: async (args, { db, watch }) => {
     const filter: any = {}
     if (args.authorId) filter.authorId = args.authorId
@@ -282,10 +286,11 @@ query("listPosts", {
     // loaded (initial pageSize + any loadNext or loadPrevious calls).
     watch("posts")
 
+    // The client's options first, the handler's own last: a key the client may set never replaces one of these.
     return await MongoPaging.find(db.model("posts").collection, {
+      ...args.paginationOpts,
       query: filter,
       paginatedField: "_id",
-      ...args.paginationOpts,
     })
   },
 })
@@ -306,17 +311,19 @@ const Pager: { find: (col: any, params: any) => Promise<any> } =
   isServer() ? (MongoPaging as any) : MongoPagingPolyfill
 
 query("listPosts", {
-  args: v.object({ filter: v.any().optional(), paginationOpts: PaginationQueryArgs }),
-  handler: async ({ filter, paginationOpts }, { db, watch }) => {
+  args: v.object({ authorId: v.string().optional(), paginationOpts: PaginationQueryArgs }),
+  handler: async ({ authorId, paginationOpts }, { db, watch }) => {
     watch("posts")
     return Pager.find(db.model("posts"), {
-      query: { ...filter, deletedAt: null },
-      paginatedField: "_id",
       ...paginationOpts,
+      query: { ...(authorId ? { authorId } : {}), deletedAt: null },
+      paginatedField: "_id",
     })
   },
 })
 ```
+
+**Spread the client's `paginationOpts` first and the handler's own keys after it**, and declare them with `PaginationQueryArgs`, which lets through only a page's options; never `v.any()`, whose `query` would take the place of the handler's. The same goes for filters: declare the fields a client may filter on (`authorId: v.string()`) rather than take a filter object. Hide fields with `clientFields` and `filterClientFields`, not with the pager's `fields`, which `sortCaseInsensitive` leaves out.
 
 Behavior of the polyfill:
 
@@ -325,7 +332,7 @@ Behavior of the polyfill:
 - Cursor tokens are `base64url(JSON.stringify(value))`. Tokens issued by the server (BSON-encoded EJSON) and the polyfill (plain JSON) are **not interchangeable** within a single paginated query — but each side stays consistent within its own page sequence, which is what the hook needs.
 - Pulls the full matched set into memory then sorts/filters/slices in JS. Adequate for the per-user datasets typical in offline / sync flows; do not use the polyfill on the server against million-row collections.
 
-The handler hardcodes `paginatedField: "_id"` — that is the source of truth for the sort field. `PaginationQueryArgs` exposes an optional `paginatedField` in the schema and `usePaginatedQuery` accepts one as a hook option, but both are ignored unless the handler explicitly reads `args.paginationOpts.paginatedField` and forwards it. Pick one field per handler and stick with it.
+The handler hardcodes `paginatedField: "_id"`: that is the source of truth for the sort field. `PaginationQueryArgs` takes none from the client (4.3.0; `usePaginatedQuery` accepts the option and sends nothing). Pick one field per handler and stick with it, or name those a client may choose: `PaginationQueryArgs.extend({ paginatedField: v.enum(["createdAt", "name"]).optional() })`.
 
 If the handler enriches rows from other collections (e.g., `post.category`), call `ctx.watch("categories")` too — every watched collection triggers a full refetch on change, so category-name edits propagate into the rendered posts.
 
