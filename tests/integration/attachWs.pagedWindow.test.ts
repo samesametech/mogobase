@@ -1,14 +1,14 @@
 // A live re-run of a paginated query keeps every row the client has loaded.
 //
 // The re-run used to read Math.max(loadedCount, limit) rows in ONE call, and
-// mongo-cursor-pagination clamps any limit to MAX_LIMIT = 300: a client scrolled past 300
+// MongoPaging clamps any limit to 300 (mongo-cursor-pagination's MAX_LIMIT): a client scrolled past 300
 // rows had its list cut back to 300 on the next write to a watched collection, and its
 // scroll position jumped. It now reads the window in pages of at most 300.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import http from "http"
 import { AddressInfo } from "net"
-import MongoPagingUpstream from "mongo-cursor-pagination"
+import { MongoPaging } from "@/runtime/paging"
 import { cleanCollections, connectTestMongo, getTestMongoUri } from "../helpers/mongo"
 import { createWsClient } from "../helpers/wsClient"
 import DB from "@/db"
@@ -31,7 +31,7 @@ beforeAll(async () => {
     args: v.object({ paginationOpts: v.any().optional() }),
     handler: async (args, ctx) => {
       ctx.watch(MODEL)
-      return await (MongoPagingUpstream as any).find(ctx.db.model(MODEL), { ...(args.paginationOpts || {}) })
+      return await MongoPaging.find(ctx.db.model(MODEL), { ...(args.paginationOpts || {}) })
     },
   })
 

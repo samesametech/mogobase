@@ -5,7 +5,7 @@
 //      collection in MongoDB (probed via listCollections.type).
 //   2. autoStamp inserts work through a handler (createdAt/updatedAt stamped,
 //      deletedAt skipped).
-//   3. `mongo-cursor-pagination` paginates a time-series collection.
+//   3. `MongoPaging` paginates a time-series collection.
 //   4. `buildFilters({ ... })` filters work transparently — the auto-injected
 //      `deletedAt: null` matches docs without the field.
 //   5. Sync operations (pullChanges) reject time-series models with a clear
@@ -15,7 +15,7 @@
 // 6.0.14 which is fine.
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest"
-import MongoPagingUpstream from "mongo-cursor-pagination"
+import { MongoPaging } from "@/runtime/paging"
 import { Db } from "mongodb"
 import { connectTestMongo, getTestMongoUri } from "../helpers/mongo"
 import DB, { buildFilters } from "@/db"
@@ -134,7 +134,7 @@ describe("buildFilters on timeseries", () => {
   })
 })
 
-describe("mongo-cursor-pagination on timeseries", () => {
+describe("MongoPaging on timeseries", () => {
   it("paginates with limit + next cursor on a timeseries collection", async () => {
     const t0 = Date.now()
     for (let i = 0; i < 10; i++) {
@@ -145,14 +145,14 @@ describe("mongo-cursor-pagination on timeseries", () => {
       )
     }
 
-    const page1 = await (MongoPagingUpstream as any).find(DB.model(MODEL), {
+    const page1 = await MongoPaging.find(DB.model(MODEL), {
       query: { sensorId: "gamma" },
       limit: 4,
     })
     expect(page1.results).toHaveLength(4)
     expect(page1.hasNext).toBe(true)
 
-    const page2 = await (MongoPagingUpstream as any).find(DB.model(MODEL), {
+    const page2 = await MongoPaging.find(DB.model(MODEL), {
       query: { sensorId: "gamma" },
       limit: 4,
       next: page1.next,
@@ -160,7 +160,7 @@ describe("mongo-cursor-pagination on timeseries", () => {
     expect(page2.results).toHaveLength(4)
     expect(page2.hasNext).toBe(true)
 
-    const page3 = await (MongoPagingUpstream as any).find(DB.model(MODEL), {
+    const page3 = await MongoPaging.find(DB.model(MODEL), {
       query: { sensorId: "gamma" },
       limit: 4,
       next: page2.next,

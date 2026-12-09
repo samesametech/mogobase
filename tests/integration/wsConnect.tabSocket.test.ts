@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import http from "http"
 import { AddressInfo } from "net"
-import MongoPagingUpstream from "mongo-cursor-pagination"
+import { MongoPaging } from "@/runtime/paging"
 import { cleanCollections, connectTestMongo, getTestMongoUri } from "../helpers/mongo"
 import DB from "@/db"
 import { defineModel } from "@/runtime/models"
@@ -33,7 +33,7 @@ beforeAll(async () => {
     args: v.object({ org: v.string(), paginationOpts: v.any().optional() }),
     handler: async ({ org, paginationOpts }, ctx) => {
       ctx.watch(MODEL, { org })
-      return await (MongoPagingUpstream as any).find(ctx.db.model(MODEL), { query: { org }, ...paginationOpts, limit: paginationOpts?.limit ?? 10 })
+      return await MongoPaging.find(ctx.db.model(MODEL), { query: { org }, ...paginationOpts, limit: paginationOpts?.limit ?? 10 })
     },
   })
   server = http.createServer()

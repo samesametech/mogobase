@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest"
 import { readWindow } from "@/server/liveQuery"
 
-// A pager over N rows that clamps every limit to `max`, like mongo-cursor-pagination's MAX_LIMIT.
+// A pager over N rows that clamps every limit to `max`, like MongoPaging's 300.
 function pager(total: number, max = 300) {
   const rows = Array.from({ length: total }, (_, i) => ({ _id: i }))
   const calls: any[] = []
@@ -92,7 +92,7 @@ describe("readWindow: a window that starts before a cursor (review round 12)", (
   })
 })
 
-// mongo-cursor-pagination's answers, over the ids that still exist: `next: c` reads ids after c,
+// MongoPaging's answers, over the ids that still exist: `next: c` reads ids after c,
 // `previous: c` the nearest ids before c; prepareResponse's flags and cursors — notably an empty
 // `previous` page answers hasNext: true with no `next`, an empty `next` page hasPrevious: true
 // with no `previous`.

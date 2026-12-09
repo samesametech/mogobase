@@ -1,28 +1,15 @@
-// Browser-safe polyfill for `mongo-cursor-pagination`'s default export.
-// Same API shape — `MongoPaging.find(collection, params)` — so a sync-mode
-// handler can dispatch on `isServer()` and use the upstream package on the
-// server, this polyfill on the client:
-//
-//   import { isServer, MongoPaging as MongoPagingPolyfill } from "mogobase/runtime"
-//   import MongoPaging from "mongo-cursor-pagination"
-//   const Pager = isServer() ? MongoPaging : MongoPagingPolyfill
-//   const result = await Pager.find(ctx.db.model(name), { query, ...paginationOpts })
-//
-// The polyfill operates on any object exposing `find(filter).toArray()` —
-// matching `RxMongoAdapter` and `WatermelonMongoAdapter`. It pulls the full
-// matched set, then sorts/filters/slices in JS. Adequate for the small
-// per-user datasets typical in offline / sync-mode flows; not a substitute
-// for real cursor-based queries against a server-side Mongo collection.
-//
-// Cursor tokens are base64url(JSON.stringify(value)) — opaque, with a stable
-// shape (`_id` cursor → encoded value; non-`_id` cursor → `[fieldValue, _id]`).
+// Cursor pages with mongo-cursor-pagination's params, answer and tokens: a MongoDB collection read a page at
+// a time by indexed range queries, an offline adapter (`find(filter).toArray()`) read whole and paged in JS.
 
-import { compareDecimalStrings } from "./filterMatcher"
+import { compareDecimalStrings, getPath } from "./filterMatcher"
+import { decimal128Paths, isDecimalString } from "./decimal"
+import { getModelZodSchema } from "./models"
 
 export type PagingParams = {
   query?: any
   paginatedField?: string
-  limit: number
+  /** On a MongoDB collection 1 to 300 rows, 50 when not a number; offline any number, 1 at least. */
+  limit?: number
   sortAscending?: boolean
   sortCaseInsensitive?: boolean
   previous?: string
@@ -119,11 +106,21 @@ function projectFields(doc: any, fields: Record<string, 0 | 1>): any {
   return doc
 }
 
-async function find<T = any>(
-  col: FindableCollection<T>,
-  params: PagingParams
-): Promise<PagingResult<T>> {
-  const limit = Math.max(1, params.limit | 0)
+function pageOf<T>(rows: T[], limit: number, params: PagingParams, cursorOf: (row: T) => string): PagingResult<T> {
+  const hasMore = rows.length > limit
+  const results = rows.slice(0, limit)
+  if (params.previous) results.reverse()
+  return {
+    results,
+    previous: results.length ? cursorOf(results[0]) : null,
+    hasPrevious: !!params.next || (!!params.previous && hasMore),
+    next: results.length ? cursorOf(results[results.length - 1]) : null,
+    hasNext: !!params.previous || hasMore,
+  }
+}
+
+async function inMemory<T = any>(col: FindableCollection<T>, params: PagingParams): Promise<PagingResult<T>> {
+  const limit = Math.max(1, (params.limit ?? 0) | 0)
   const paginatedField = params.paginatedField || "_id"
   const sortAscending = !!params.sortAscending
   const reverse = !!params.previous
@@ -172,28 +169,150 @@ async function find<T = any>(
     }
   }
 
-  // Take limit+1 to detect "has more".
-  const slice = docs.slice(0, limit + 1)
-  const hasMore = slice.length > limit
-  if (hasMore) slice.pop()
+  const page = pageOf(docs.slice(0, limit + 1), limit, params, (doc) => makeCursor(doc, paginatedField, sortCI))
+  return params.fields ? { ...page, results: page.results.map((d) => projectFields(d, params.fields!)) } : page
+}
 
-  // Mirror upstream `prepareResponse` semantics.
-  const hasPrevious = !!params.next || !!(params.previous && hasMore)
-  const hasNext = !!params.previous || hasMore
-  const ordered = reverse ? slice.slice().reverse() : slice
+const MAX_LIMIT = 300
+const DEFAULT_LIMIT = 50
+const LOWERED = "__lc"
+const PAGED = "__pf"
+// mongo-cursor-pagination's token for a missing value, read as null: MongoDB sorts the two as one.
+const UNDEFINED_MARK = "__mixmax__undefined__"
 
-  const first = ordered[0]
-  const last = ordered[ordered.length - 1]
+type Ejson = { stringify(value: unknown): string; parse(text: string): any }
+type MongoCollection = {
+  collectionName: string
+  find(filter: any, options: any): { toArray(): Promise<any[]> }
+  aggregate(pipeline: any[]): { toArray(): Promise<any[]> }
+}
 
-  const projected = params.fields ? ordered.map((d) => projectFields(d, params.fields!)) : ordered
+const serverGlobal = (): { EJSON?: Ejson; makeDecimal?: (s: string) => unknown } | undefined =>
+  (globalThis as any).__mogobase_db__
 
-  return {
-    results: projected as T[],
-    previous: first ? makeCursor(first, paginatedField, sortCI) : null,
-    hasPrevious,
-    next: last ? makeCursor(last, paginatedField, sortCI) : null,
-    hasNext,
+/** A driver collection, or ctx.db's wrapper of one. */
+const isMongoCollection = (col: any): col is MongoCollection =>
+  typeof col?.collectionName === "string" && typeof col.aggregate === "function"
+
+const pageLimit = (limit: unknown): number =>
+  typeof limit === "number" && !Number.isNaN(limit) ? Math.min(MAX_LIMIT, Math.max(1, Math.floor(limit))) : DEFAULT_LIMIT
+
+const unreadable = () => new Error("[mogobase] MongoPaging.find: unreadable cursor")
+
+function readToken(token: unknown, field: string, ejson: Ejson): any {
+  if (typeof token !== "string") throw unreadable()
+  let value: any
+  try {
+    value = ejson.parse(urlSafeBase64Decode(token))
+  } catch {
+    throw unreadable()
   }
+  if (field === "_id") return value
+  if (!Array.isArray(value) || value.length !== 2) throw unreadable()
+  return [value[0] === UNDEFINED_MARK ? null : value[0], value[1]]
+}
+
+/** Rows after `cursor` in the sort, null and missing values being one value, lowest. */
+function after(field: string, cursor: any, ascending: boolean): Record<string, unknown> {
+  const beyond = ascending ? "$gt" : "$lt"
+  if (field === "_id") return { _id: { [beyond]: cursor } }
+  const [value, id] = cursor
+  const tie = { [field]: value == null ? null : { $eq: value }, _id: { [beyond]: id } }
+  if (value == null) return ascending ? { $or: [{ [field]: { $ne: null } }, tie] } : tie
+  return { $or: [{ [field]: { [beyond]: value } }, ...(ascending ? [] : [{ [field]: null }]), tie] }
+}
+
+// ctx.db reads a v.decimal128() field back as text, which a range query must compare as the stored Decimal128.
+function storedValue(col: MongoCollection, field: string, value: unknown): unknown {
+  const make = serverGlobal()?.makeDecimal
+  if (!make || !isDecimalString(value)) return value
+  const schema = getModelZodSchema(col.collectionName)
+  return schema && decimal128Paths(schema).includes(field) ? make(value) : value
+}
+
+/** The projection to ask for, which keeps what a cursor reads; the paths to take off again; where the value is. */
+function projectionFor(fields: PagingParams["fields"], field: string, lowered: boolean) {
+  const keys = Object.keys(fields ?? {})
+  if (!fields || keys.length === 0) return { projection: undefined, added: [] as string[], valueAt: field }
+  const projection: Record<string, unknown> = { ...fields }
+  const added: string[] = []
+  let valueAt = field
+  const holds = (key: string) => key === field || field.startsWith(`${key}.`)
+  const under = (key: string) => key.startsWith(`${field}.`)
+  const others = keys.filter((k) => k !== "_id")
+  if ("_id" in fields && !fields._id) {
+    delete projection._id
+    added.push("_id")
+  }
+  if (others.length ? others.some((k) => fields[k]) : !!fields._id) {
+    if (lowered) projection[LOWERED] = 1
+    else if (field !== "_id" && !keys.some((k) => fields[k] && holds(k))) {
+      // Asked beside a path under it, the field is a path collision: read it whole under another name (MongoDB 4.4+).
+      valueAt = others.some(under) ? PAGED : field
+      projection[valueAt] = valueAt === PAGED ? `$${field}` : 1
+      added.push(valueAt)
+    }
+  } else {
+    for (const k of others) {
+      if (holds(k) || under(k)) {
+        delete projection[k]
+        added.push(k)
+      }
+    }
+  }
+  return { projection: Object.keys(projection).length ? projection : undefined, added, valueAt }
+}
+
+// Own properties only: a path through `__proto__` would delete from a shared prototype.
+function unset(doc: any, path: string): void {
+  const keys = path.split(".")
+  const last = keys.pop()!
+  const parent = keys.reduce((o, k) => (o != null && typeof o === "object" && Object.hasOwn(o, k) ? o[k] : undefined), doc)
+  if (parent && typeof parent === "object" && Object.hasOwn(parent, last)) delete parent[last]
+}
+
+async function inMongo(col: MongoCollection, params: PagingParams): Promise<PagingResult> {
+  const ejson = serverGlobal()?.EJSON
+  if (!ejson) throw new Error("[mogobase] MongoPaging.find reads a MongoDB collection only where mogobase/db is loaded")
+  const limit = pageLimit(params.limit)
+  const field = params.paginatedField || "_id"
+  const lowered = !!params.sortCaseInsensitive && field !== "_id"
+  const sortBy = lowered ? LOWERED : field
+  const ascending = !!params.sortAscending !== !!params.previous
+  const dir = ascending ? 1 : -1
+  const sort = sortBy === "_id" ? { _id: dir } : { [sortBy]: dir, _id: dir }
+  const token = params.next || params.previous
+  let range: Record<string, unknown> | undefined
+  if (token) {
+    const cursor = readToken(token, field, ejson)
+    range = after(sortBy, lowered || field === "_id" ? cursor : [storedValue(col, field, cursor[0]), cursor[1]], ascending)
+  }
+  const query = params.query ?? {}
+  const { projection, added, valueAt } = projectionFor(params.fields, field, lowered)
+  const rows = lowered
+    ? await col
+        .aggregate([
+          { $match: query },
+          { $addFields: { [LOWERED]: { $toLower: `$${field}` } } },
+          ...(range ? [{ $match: range }] : []),
+          { $sort: sort },
+          { $limit: limit + 1 },
+          ...(projection ? [{ $project: projection }] : []),
+        ])
+        .toArray()
+    : await col.find(range ? { $and: [range, query] } : query, { sort, limit: limit + 1, projection }).toArray()
+  const tokenOf = (row: any) =>
+    urlSafeBase64Encode(ejson.stringify(field === "_id" ? row._id : [lowered ? row[LOWERED] : getPath(row, valueAt), row._id]))
+  const page = pageOf(rows, limit, params, tokenOf)
+  for (const row of page.results) {
+    if (lowered) delete row[LOWERED]
+    for (const path of added) unset(row, path)
+  }
+  return page
+}
+
+async function find<T = any>(col: FindableCollection<T>, params: PagingParams): Promise<PagingResult<T>> {
+  return isMongoCollection(col) ? inMongo(col, params) : inMemory(col, params)
 }
 
 export const MongoPaging = { find }

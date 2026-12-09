@@ -828,7 +828,7 @@ describe("live-query engine: a re-run's cost does not grow with scrolling (scala
 
   // maxRerunRows was checked to be a number of at least 1 but not made whole (the per-socket
   // limits are): a fractional one (Number(process.env.X) = 100.5) reached the pager as its limit,
-  // which mongo-cursor-pagination passes to cursor.limit(limit + 1) — not a whole number.
+  // which a pager passes to cursor.limit(limit + 1) — not a whole number.
   it("a fractional maxRerunRows is taken whole: a re-run never asks the handler for a fractional page", async () => {
     const rows = Array.from({ length: 400 }, (_, i) => `r${i}`)
     const limits: number[] = []
@@ -1160,7 +1160,7 @@ describe("live-query engine: review round 10", () => {
 })
 
 describe("live-query engine: review round 11", () => {
-  // A pager over r0..r9 that understands both cursors, as mongo-cursor-pagination does.
+  // A pager over r0..r9 that understands both cursors, as MongoPaging does.
   function registerTwoWayPager(seen: any[]) {
     query("lqTwoWay", {
       args: v.object({ paginationOpts: v.any().optional() }),

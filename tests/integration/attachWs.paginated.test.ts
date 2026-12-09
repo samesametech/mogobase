@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest"
 import http from "http"
 import { AddressInfo } from "net"
-import MongoPagingUpstream from "mongo-cursor-pagination"
+import { MongoPaging } from "@/runtime/paging"
 import { connectTestMongo, getTestMongoUri, cleanCollections } from "../helpers/mongo"
 import { createWsClient } from "../helpers/wsClient"
 import DB from "@/db"
@@ -22,7 +22,7 @@ beforeAll(async () => {
     args: v.object({ paginationOpts: v.any().optional() }),
     handler: async (args, ctx) => {
       ctx.watch("notes_paged")
-      return await (MongoPagingUpstream as any).find(ctx.db.model("notes_paged"), {
+      return await MongoPaging.find(ctx.db.model("notes_paged"), {
         ...(args.paginationOpts || {}),
         limit: args.paginationOpts?.limit ?? 10,
       })

@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import net, { type AddressInfo } from "net"
 import { serve } from "@hono/node-server"
-import MongoPagingUpstream from "mongo-cursor-pagination"
+import { MongoPaging } from "@/runtime/paging"
 import { cleanCollections, connectTestMongo, getTestMongoUri } from "../helpers/mongo"
 import { createWsClient } from "../helpers/wsClient"
 import DB from "@/db"
@@ -65,7 +65,7 @@ beforeAll(async () => {
     args: v.object({ paginationOpts: v.any().optional() }),
     handler: async (args, ctx) => {
       ctx.watch(POSTS)
-      return await (MongoPagingUpstream as any).find(ctx.db.model(POSTS), { ...(args.paginationOpts || {}) })
+      return await MongoPaging.find(ctx.db.model(POSTS), { ...(args.paginationOpts || {}) })
     },
   })
 

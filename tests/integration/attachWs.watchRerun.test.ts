@@ -12,7 +12,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import http from "http"
 import { AddressInfo } from "net"
 import { type ChangeStream, Collection } from "mongodb"
-import MongoPagingUpstream from "mongo-cursor-pagination"
+import { MongoPaging } from "@/runtime/paging"
 import { cleanCollections, connectTestMongo, getTestMongoUri } from "../helpers/mongo"
 import { createWsClient } from "../helpers/wsClient"
 import DB from "@/db"
@@ -78,7 +78,7 @@ beforeAll(async () => {
       ctx.watch(MEMBERS, { team: args.team })
       const ids = await memberIds(ctx, args.team)
       ctx.watch(POSTS, { authorId: { $in: ids } })
-      return await (MongoPagingUpstream as any).find(ctx.db.model(POSTS), {
+      return await MongoPaging.find(ctx.db.model(POSTS), {
         query: { authorId: { $in: ids } },
         ...(args.paginationOpts || {}),
       })

@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import http from "http"
 import type { AddressInfo } from "net"
 import WebSocket from "ws"
-import MongoPaging from "mongo-cursor-pagination"
+import { MongoPaging } from "@/runtime/paging"
 import { changeStreamsOn, cleanCollections, connectTestMongo, getTestMongoUri } from "../helpers/mongo"
 import { createWsClient } from "../helpers/wsClient"
 import DB from "@/db"
@@ -96,7 +96,7 @@ beforeAll(async () => {
     handler: async (args, ctx: any) => {
       ran("page")
       ctx.watch(MODEL)
-      return (MongoPaging as any).find(ctx.db.model(MODEL), { ...args.paginationOpts })
+      return MongoPaging.find(ctx.db.model(MODEL), { ...args.paginationOpts })
     },
   })
   query("auth.slow", {

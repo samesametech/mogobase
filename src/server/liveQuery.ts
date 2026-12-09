@@ -322,8 +322,8 @@ export type LiveQueries = {
 }
 
 /**
- * The largest page a re-run asks a handler for. mongo-cursor-pagination clamps any `limit`
- * to its `MAX_LIMIT` — 300 unless an app raises it — without saying so.
+ * The largest page a re-run asks a handler for. MongoPaging clamps any `limit` to 300 without saying so, as
+ * mongo-cursor-pagination does (its `MAX_LIMIT`, unless an app raises it).
  */
 export const RERUN_PAGE_LIMIT = 300
 

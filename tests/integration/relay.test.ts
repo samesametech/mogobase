@@ -3,7 +3,7 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import http from "http"
 import type { AddressInfo } from "net"
-import MongoPaging from "mongo-cursor-pagination"
+import { MongoPaging } from "@/runtime/paging"
 import type { MongoClient } from "mongodb"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { changeStreamsOn, cleanCollections, connectTestMongo, getTestMongoUri } from "../helpers/mongo"
@@ -138,7 +138,7 @@ beforeAll(async () => {
     handler: async (args, ctx: any) => {
       ran("page")
       ctx.watch(MODEL)
-      return (MongoPaging as any).find(ctx.db.model(MODEL), { query: { of: person.getStore() }, sortAscending: true, ...args.paginationOpts })
+      return MongoPaging.find(ctx.db.model(MODEL), { query: { of: person.getStore() }, sortAscending: true, ...args.paginationOpts })
     },
   })
   query("remote.private", { args: v.object({}), handler: async () => (ran("private"), "private") })

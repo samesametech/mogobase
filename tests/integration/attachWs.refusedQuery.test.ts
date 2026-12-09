@@ -4,7 +4,7 @@ import { AddressInfo } from "net"
 import { type ChangeStream, Collection } from "mongodb"
 import { cleanCollections, connectTestMongo, getTestMongoUri } from "../helpers/mongo"
 import { createWsClient } from "../helpers/wsClient"
-import MongoPagingUpstream from "mongo-cursor-pagination"
+import { MongoPaging } from "@/runtime/paging"
 import DB from "@/db"
 import { defineModel } from "@/runtime/models"
 import { query, v } from "@/server/handlers"
@@ -53,7 +53,7 @@ beforeAll(async () => {
     handler: async (args, ctx) => {
       ctx.watch(MODEL, { org: args.org })
       if (revoked) throw new Error("Forbidden")
-      return await (MongoPagingUpstream as any).find(ctx.db.model(MODEL), {
+      return await MongoPaging.find(ctx.db.model(MODEL), {
         query: { org: args.org },
         limit: args.paginationOpts?.limit ?? 10,
       })

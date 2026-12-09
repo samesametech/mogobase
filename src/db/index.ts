@@ -1,5 +1,5 @@
 import { headerView } from "@/server/headers"
-import { Collection, CreateIndexesOptions, Db, Decimal128, IndexDescription, MongoClient, ObjectId } from "mongodb"
+import { BSON, Collection, CreateIndexesOptions, Db, Decimal128, IndexDescription, MongoClient, ObjectId } from "mongodb"
 import DataLoader from "dataloader"
 import buildMongoFilters from "./buildMongoFilters"
 import {
@@ -21,7 +21,7 @@ import { stableStringify } from "@/server/stableStringify"
 const DB_GLOBAL_KEY = "__mogobase_db__"
 const dbGlobal = globalThis as unknown as Record<
   string,
-  { instance?: MogobaseDB; makeDecimal?: (s: string) => unknown }
+  { instance?: MogobaseDB; makeDecimal?: (s: string) => unknown; EJSON?: typeof BSON.EJSON }
 >
 if (!dbGlobal[DB_GLOBAL_KEY]) dbGlobal[DB_GLOBAL_KEY] = {}
 // Publish the real BSON Decimal128 factory through the same server-only
@@ -30,6 +30,8 @@ if (!dbGlobal[DB_GLOBAL_KEY]) dbGlobal[DB_GLOBAL_KEY] = {}
 // import there would drag mongodb's client-side-encryption (require
 // "child_process") into the client bundle via handlers.ts → mogobase/runtime.
 dbGlobal[DB_GLOBAL_KEY].makeDecimal = (s: string) => Decimal128.fromString(s)
+// MongoPaging's cursors, read with this driver's bson: another copy's ObjectId fails its version check.
+dbGlobal[DB_GLOBAL_KEY].EJSON = BSON.EJSON
 
 type ResolverReturn = string | null | undefined
 type RequestResolver = (ctx: { headers?: any }) => ResolverReturn | Promise<ResolverReturn>

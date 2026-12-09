@@ -1,6 +1,6 @@
 // What a client is told of an error: a handler's own words, and nothing of where the database is.
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { MongoBulkWriteError, MongoClient, MongoServerError, MongoServerSelectionError } from "mongodb"
+import { MongoBulkWriteError, MongoClient, MongoParseError, MongoServerError, MongoServerSelectionError } from "mongodb"
 import DB from "@/db"
 import { publicError } from "@/server"
 import { defaultFormatError as errorText } from "@/server/requestDb"
@@ -52,8 +52,9 @@ describe("an error a client is told of", () => {
 describe("a connection that cannot be opened", () => {
   it.each(["connect", "useRawDatabase"])("%s: neither the error nor the log has the URI's password", async (how) => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {})
-    const uri = "mongodb://app:s3cret@" // not a valid one: the driver's error quotes it whole
-    await expect(MongoClient.connect(uri)).rejects.toThrow(/s3cret/)
+    const uri = "mongodb://app:s3cret@"
+    // Faked: driver 6 quotes the whole URI in this error, driver 7 does not, and an app may run either.
+    vi.spyOn(MongoClient, "connect").mockRejectedValue(new MongoParseError(`Protocol and host list are required in "${uri}"`))
     const before = process.env.MONGO_URI
     process.env.MONGO_URI = uri
     if (how !== "connect") DB.registerDatabase("errorText_raw", { uri, dbName: "x" })
