@@ -3,6 +3,74 @@
 What changes in each release, and how to find and fix (or adopt) each change in an app: every breaking change of
 a major, and the optional steps of a minor. Written to be followed step by step by the app's AI agent.
 
+## 4.2.0 → 4.3.0: a security release
+
+**Upgrade soon**: `npm i mogobase@^4.3.0`. Most apps run as before with no code change. Two things need you: the files `mogobase install` copied into the app, which an upgrade does not touch (**C1 to C3, for every app**), and a few behaviours that became stricter (**B1 to B9: run each search; no match means it does not concern the app**).
+
+Defaults that changed, for an app that sets nothing: sync without a `syncPolicy` is refused (B5); a WebSocket message is at most 1 MiB, 16 MiB in an app that syncs (B6); a client that does not read gets no more answers until it does, and one with more than 256 requests unanswered is read no further (B6); a client's page `limit` no longer lifts `maxRerunRows`; at most `maxOwnStreams` watches hold a change stream of their own (four fifths of the pool, less the shared streams; the rest share their collection's); `mogobase dev` listens on this machine only and answers pages of localhost and `NEXT_PUBLIC_HOST` only (B8); a renewed `authorize` token reads what is on screen again (B9); the refreshed route templates take JSON only, at most 1 MiB (16 MiB for sync) (C2).
+
+### To change in every app
+
+**C1. Say whose pages may open the WebSocket.** A browser sends its cookies with a WebSocket from any site's page.
+- Find: `rg -n 'attachMogobaseWebSocket\(' --glob '!node_modules'`.
+- Fix: add `allowedOrigins: "same-origin"` to its options; behind a proxy that changes the `Host` header, or for pages of another origin, the list: `allowedOrigins: ["https://app.example.com"]`. An app that already checks `req.headers.origin` before the upgrade, or has no logins, needs none. An attach with `authorize` needs none either (a browser cannot send its token).
+- Verify: the app's live screens still connect, locally and behind the production proxy; `curl -s -o /dev/null -w '%{http_code}' --max-time 5 --http1.1 -H 'Origin: https://elsewhere.example' -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==' <app>/ws` prints 400, not 101.
+
+**C2. Refresh the copied route and server files**, carrying over the app's own edits (do not run `npx mogobase install`: it overwrites them).
+- Find: `rg -ln 'runMutation|pushChanges' --glob '**/route.ts' --glob '!node_modules'`; the app's `server.ts`.
+- Fix, against `node_modules/mogobase/src/client/`:
+  - `app/api/handlers/route.ts`: read a POST with `const { body, refused } = await readJson(request); if (refused) return refused` (from `mogobase/server`), which takes `Content-Type: application/json` only, at most 1 MiB; in GET, the `sec-fetch-site` check and the `Cache-Control: private, no-store` answer. Errors as `` `${publicError(error)}` ``.
+  - `app/api/sync/route.ts`, in an app that syncs: the same `readJson`, and `pullFilter: () => pullableFilter(syncPolicy, body.model, request.headers)` in the `pushChanges` call (from `mogobase/server/sync`).
+  - `server.ts`: the `try` / `catch` around parsing the URL and Next's handler.
+- Verify: a mutation from the app works; `curl -X POST <app>/api/handlers -d '{"name":"x"}'` (no JSON type) answers 415. A server or script of yours that posts to the route must send `Content-Type: application/json`; the bundled hooks do.
+
+**C3. Refresh copied hooks**: `useQuery.ts` and `usePaginatedQuery.ts` now take the last person's rows off the screen when `session` changes. As in "4.1.0 → 4.2.0", A1. Not needed with `mogobase/hooks`.
+
+### Stricter, so check
+
+**B1. `PaginationQueryArgs` no longer takes `paginatedField` from the client.** A cursor holds that field's value.
+- Find: `rg -n 'paginatedField' --glob '!node_modules'` where a handler reads it from its args.
+- Fix: `PaginationQueryArgs.extend({ paginatedField: v.enum(["createdAt", "name"]).optional() })`, listing fields the client may see.
+
+**B2. Handlers that spread the client's page options over their own.** Nothing changed in mogobase, but the guides used to show it the wrong way round.
+- Find: `rg -n '\.\.\.\(?(args\.)?paginationOpts|paginationOpts: v\.any' mogobase/`.
+- Fix: the client's options first, the handler's keys after them (`{ ...paginationOpts, query, paginatedField: "_id" }`), declared with `PaginationQueryArgs`, not `v.any()`.
+
+**B3. `buildFilters` applies every condition.** Two conditions on one field used to replace each other, and two keys in one member of `OR` were either of them: `OR: [{ name_contains: q, email_contains: q }]` now asks for both.
+- Find: `rg -n 'buildFilters\(' --glob '!node_modules'`, then each `OR` given to it, the client's too.
+- Fix: one key per member for "either": `OR: [{ name_contains: q }, { email_contains: q }]`. Put conditions that decide access outside: `{ $and: [buildFilters(args.filter), { organizationId }] }`.
+  A value that is `undefined` beside another condition on its field (`{ status: undefined, status_in: ["open"] }`) is a condition too, and matches no row with a status: leave the key out.
+- Verify: each such list still shows its rows.
+
+**B4. Sync push.** A conflict's row is shown only if the client may pull it; a row changed while its push was being checked is a conflict; a `transform` sees a stored row's own `createdAt`, and a deletion as `_deleted: true` and `deletedAt` both; without `clientFields`, a key that is a path (`"billing.plan"`) is dropped. A policy whose pull filter a row can leave (`archived: false`) no longer sends that row back to a client that edits its stale copy: the edit is dropped, as before, and the copy stays as it is there.
+- Find: `rg -n 'transform' --glob '!node_modules' mogobase/`, in a sync policy.
+- Fix: a transform that sets `deletedAt` to keep a row alive must throw instead.
+
+**B5. Sync without a `syncPolicy` is refused.** Pull and push answer `Forbidden` and a `sync-subscribe` streams nothing, for every model, through every door mogobase provides (`attachMogobaseWebSocket`, `mogobase dev`, the sync route template); the log says so once (`there is no syncPolicy: sync is refused`). Before, anyone who reached the server could read and write every `sync: true` model.
+- Find: `rg -n 'sync: true' --glob '!node_modules'`; if it matches, `rg -n 'syncPolicy' --glob '!node_modules'` for the policy given to `attachMogobaseWebSocket` and the sync route; under `mogobase dev`, a file in `./mogobase/` exporting `syncPolicy` (the sync guide's `mogobase/syncPolicy.ts`), which it now uses for its `/api/sync` and `/ws`.
+- Fix: give a policy (sync guide). To keep sync open to anyone who reaches the server, as before, say so: `syncPolicy: () => ({ allow: true })`.
+- Verify: a client syncs, and the log has no `there is no syncPolicy` line.
+
+**B6. Sizes.** A WebSocket message over 1 MiB (16 MiB in an app that syncs) closes its socket with 1009: `maxPayload` (an option now: an app that sets `wss.options.maxPayload` moves it there). One socket's live queries may be 1 MiB (or `maxPayload`) together. A client that does not read its answers gets no more until it does. One with more than 256 requests (or `maxPayload` of them) unanswered is read no further until they are, and is closed by the heartbeat (1006) if they still are a minute later (within two of its intervals more): a client connects again, but give upstream calls in handlers a timeout.
+
+**B7. `DataLoaderGenerate` batches and no longer caches.** An app that called `.prime()` or `.clear()` on it can drop the calls.
+
+**B8. `mogobase dev` listens on this machine only (`127.0.0.1`), answers pages of localhost and of `NEXT_PUBLIC_HOST` (or `HOST`) only, and, while it listens on this machine only, requests naming `localhost`, `127.0.0.1`, `[::1]`, a `*.localhost` name or the host of `NEXT_PUBLIC_HOST` only.** Before, it listened on every network interface.
+- Find: a `mogobase dev` reached from another device, a phone or a container (`MOGOBASE_URL` naming another host than `localhost`).
+- Fix: `MOGOBASE_HOST=::` (every interface, as before; `0.0.0.0`: every IPv4 one) or the one address it should listen on; pages of another origin: `NEXT_PUBLIC_HOST` set to theirs. A refused host is logged once (`[mogobase dev] refused a request for host`).
+- Its POSTs take `Content-Type: application/json` only, at most 1 MiB (16 MiB for `/api/sync`), as the route templates do (C2): a script of yours that posts to it must send that type; the bundled hooks do.
+
+**B9. A renewed `authorize` token reads what is on screen again.** Only in an app that sets `authorize`, which is new in 4.3.0 (A1): no 4.2 app is affected. Each token a socket renews to runs every live query of the socket again under the new answer, its loaded pages included, as a change would (renewals within `refetchDebounceMs` of each other run each once), and a re-run under way as the previous caller sends nothing: a role lowered since shows at the next renewal. It costs one run of each live query per renewal; the relay renews between half and two thirds of what a token has left, and again nearer its end when `token()` answers the same token.
+
+Also: a watch's regular expressions are ignored (it re-runs more often; with nothing else in its filter, on every write to its collection); at most `maxOwnStreams` watches hold a change stream of their own; a failure of MongoDB reads `The database is unavailable` to a client, and one to connect is a plain `Error` with the driver's `name`, `code` and `codeName` (check those, not `instanceof` or `.reason`).
+
+### New and optional
+
+**A1. Remote live queries** (remote guide): an app without a database shows another app's live queries, in the name of the person at the browser. Not for an app that only reads its own database.
+- Find: a server that polls another mogobase app to keep its screens fresh, `rg -n 'setInterval|setTimeout' --glob '!node_modules' -g '*server*' -g '**/server/**'`; a `/ws` endpoint the app wrote itself, `rg -n 'new WebSocketServer|handleUpgrade' --glob '!node_modules'`.
+- Fix: in the app that owns the data, a second `attachMogobaseWebSocket(server, "/ws-remote", { authorize })`; in the app that shows it, `attachMogobaseRelay(server, "/ws", { accept })` from `mogobase/relay` in place of the polling. Upgrade the owner first: a 4.2 owner has no `authorize`, ignores the token and answers anyone who reaches it. The browsers' code does not change.
+- Verify: the remote guide's checklist. The owner's log shows no request every few seconds any more.
+
 ## 4.1.0 → 4.2.0: nothing to change
 
 No breaking change: `npm i mogobase@^4.2.0`, and an app on 4.1 runs as before — the bundled hooks keep a socket per live query unless the provider asks for one per tab. What changes without any option: every mogobase client socket (the hooks' and both sync engines') reconnects on a jittered backoff (0.5–1 s, up to 15–30 s for live queries; the sync engines within 3 s, as their fixed 3 s) and at once when the tab comes back online or into view; a test that waits a fixed reconnect delay should wait for the outcome instead. The server fixes two counts of `maxSubscriptionsPerSocket` (changelog "Fixed").
@@ -150,7 +218,7 @@ Three details matter:
 **L2. A burst of writes re-runs a live query at least every `refetchMaxWaitMs`** (default 1000 ms). Before, it waited for a quiet gap, however long the burst.
 - Fix: `refetchMaxWaitMs: Infinity` restores the old behaviour.
 
-**L3. A socket whose send buffer is over `maxBufferedBytes` (default 1 MiB) gets no change-triggered re-runs until it drains.** It then gets one catch-up re-run per subscription. Answers to its own requests are always sent.
+**L3. A socket whose send buffer is over `maxBufferedBytes` (default 1 MiB) gets no change-triggered re-runs until it drains.** It then gets one catch-up re-run per subscription. (Since 4.3.0 its own requests are answered then too.)
 - Fix: `maxBufferedBytes: Infinity` restores the old behaviour.
 
 **L4. The `stop()` that `attachMogobaseWebSocket` returns closes every client socket with code 1001.** Before, it left them open on a stopped server.

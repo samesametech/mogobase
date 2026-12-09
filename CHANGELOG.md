@@ -1,5 +1,54 @@
 # Changelog
 
+## 4.3.0
+
+### Added
+
+- **Remote live queries: an app without a database shows another app's, live, in the name of the person at the browser.** The browsers speak the normal protocol to their own app's server, which passes each live query to the app that owns it. Guide: `mogobase://guide/remote`. Upgrading guide: "4.2.0 → 4.3.0".
+  - **`authorize`**, an `attachMogobaseWebSocket` option, on the app with the database: `(token, req) => { id, headers, expiresAt, allow, run } | null`. Asked with the handshake's `Authorization: Bearer` token before the upgrade is accepted (`null` refuses with 401, a throw with 503). `headers` take the place of the handshake's for the DB resolver and every handler; `allow(name)` decides which queries may run, and a name it refuses reads as one that does not exist; `run(fn)` wraps every run of the socket, re-runs after a change included; at `expiresAt` the socket closes, and a run still going sends nothing. A new token on the open socket (`{ type: "authorize", token }`, answered `Authorized`) moves `expiresAt`, and every live query of the socket is read again under the new answer, loaded pages included. Sync is then denied unless a `syncPolicy` is given too. Without `authorize`, nothing changes.
+  - **`mogobase/relay`**, on the app without one: `attachMogobaseRelay(server, path, { accept })`, which needs no MongoDB. One connection per browser socket per owner, never shared between two people; only live-query messages go to an owner, and nothing of the browser's headers or cookies; tokens are renewed before they end; an owner that is down or restarts shows no error (the relay reconnects on the jittered backoff and subscribes again), and one that refuses the person ends their live queries. Message size, live queries and unsent bytes are bounded per browser socket. Only the app's own pages may connect (`allowedOrigins`), and `accept` is asked again before every token: someone signed out gets no further one, and someone whose role changed one for what they are now.
+  - The legacy `mogobase dev` transport (`ws.ts`) has neither.
+- **`allowedOrigins`**, an `attachMogobaseWebSocket` option: whose pages may open the WebSocket, `"same-origin"` or a list. Unset, any site's may, as before. **Set it in an app signed in by cookie.**
+- **`maxPayload`** (default 1 MiB; 16 MiB in an app with a `sync: true` model) and **`maxOwnStreams`** (default four fifths of `maxPoolSize`), `attachMogobaseWebSocket` options.
+- `mogobase/server` exports `readJson` and `publicError`, for the copied route files, and the `Authorize` and `SocketCaller` types; `mogobase/server/sync` exports `pullableFilter`; `mogobase/runtime` exports `onLiveSessionChange`.
+- `MOGOBASE_HOST`: the address `mogobase dev` listens on (default `127.0.0.1`).
+
+### Changed defaults
+
+For an app that sets nothing. The upgrading guide's "4.2.0 → 4.3.0" says how to find each in an app.
+
+- **Sync without a `syncPolicy` is refused**: pull, push and the sync stream, through every door mogobase provides, with a warning once. Before, anyone who reached the server could read and write every `sync: true` model. To keep it open, say so: `syncPolicy: () => ({ allow: true })`.
+- **`mogobase dev` listens on this machine only** (`127.0.0.1`), answers pages of localhost and of `NEXT_PUBLIC_HOST` (or `HOST`) only, and, while it listens on this machine only, requests naming this machine or that host only. `MOGOBASE_HOST=::` listens on every interface, as before. Its POSTs take JSON only, as the route templates do. Its sync policy is a `syncPolicy` exported from a file in `./mogobase/`.
+- **A renewed `authorize` token reads what is on screen again** (`authorize` is new in this release: no 4.2 app is affected): each renewal runs every live query of the socket again under the new answer, as a change would, so a role lowered since shows at the next renewal. The relay renews between half and two thirds of what a token has left, at random.
+- **A WebSocket message is at most 1 MiB** (16 MiB in an app with a `sync: true` model): `maxPayload`. Before, 100 MiB.
+- **A client that does not read gets no more answers until it does**, and one with more than 256 requests unanswered is read no further.
+- **A client's own page `limit` no longer lifts `maxRerunRows`.**
+- **At most `maxOwnStreams` watches hold a change stream of their own** (four fifths of `maxPoolSize`, less the shared streams); the rest share their collection's. Before, no limit.
+- **The route templates take JSON only**, at most 1 MiB (16 MiB for sync), in copies refreshed as the upgrading guide says.
+
+### Security
+
+Upgrade soon. The upgrading guide's "4.2.0 → 4.3.0" has what to change in an app, the files `mogobase install` copied into it above all.
+
+- **One connection can no longer make the server hold without limit.** A client that does not read its answers gets no more until it does, its own requests included; a socket with more than 256 requests (or `maxPayload` bytes of them) unanswered is read no further; pings are answered one at a time; a message is at most `maxPayload` long, and so are a socket's live queries together; a socket's sync requests run four at a time; a client's page `limit` no longer lifts `maxRerunRows`; at most `maxOwnStreams` watches hold a change stream of their own.
+- **A watch's regular expressions no longer run in the server's process.** They are left out of a live query's (or a sync stream's) filter on the shared stream: the rest of it still narrows. A list of ids in one is looked up, not walked, for every change.
+- **The route templates take JSON only.** A POST without `Content-Type: application/json` is 415, one over 1 MiB (16 MiB for sync) 413; a GET from another site's page is 403, and its answer may not be cached. The `server.ts` template answers a request it cannot parse, and sets `allowedOrigins`. `mogobase dev` refuses pages of other origins.
+- **Sync push.** A conflict shows the client only what a pull would (the policy's filter and `clientFields`); a write lands only on the row that was read and given to `transform`, and one that changed meanwhile is a conflict; `transform` sees a deletion, and a stored row's `createdAt`, as they will be stored, and a key that is a path (`"billing.plan"`) is dropped in a model without `clientFields`. A sync-subscribe takes the app's own models only. A server whose sync has no policy says so once in its log.
+- **`buildFilters` applies every condition.** A second one on a field used to take the first one's place, and two keys in one member of `OR` were either of them.
+- **`PaginationQueryArgs` no longer lets the client choose `paginatedField`**, whose value a cursor holds.
+- **`filterClientFields`** took a document with a list called `results` for a page, and left its other fields in.
+- **`DataLoaderGenerate` no longer caches**: a loader made once answered a row as it had first read it.
+- A failure of MongoDB reaches a client as `The database is unavailable`, without its hosts; what a failed connection throws or logs no longer quotes the connection string.
+- The bundled hooks take the last person's rows off the screen when `session` changes.
+
+### Fixed
+
+- **One malformed WebSocket frame stopped the server.** `attachMogobaseWebSocket` did not listen for a socket's errors, so a frame `ws` refuses (bad UTF-8, a reserved bit, more than 100 MiB), from any client, signed in or not, was an uncaught exception that took the process down. It now ends that client's socket alone.
+- **An upgrade request to another path stopped the server too.** On an HTTP server with no `upgrade` listener of its own, `attachMogobaseWebSocket` adds one so that Node reports upgrades at all, and it left those of every other path unanswered: each stayed open for good, and one its client reset was an uncaught exception that took the process down. They are now answered 404 and closed; a server that does listen is not affected. `mogobase dev` had the second half of it: the reset of an upgrade to any path but its own, or an upgrade to no URL at all (`//`), ended the process.
+- With two `attachMogobaseWebSocket` on one HTTP server, `stop()` on both left the first one's hook behind: an upgrade to its path was answered 503 instead of reaching the app's own `upgrade` listener.
+
+Most apps on 4.2 run as before with no code change; a few behaviours are stricter ("Security" above). Upgrading guide: "4.2.0 → 4.3.0".
+
 ## 4.2.0
 
 ### Added

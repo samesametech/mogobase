@@ -18,11 +18,12 @@ const GUIDES: Guide[] = [
   { slug: "scaling", title: "Scaling and Performance", description: "Shared change-stream hub, refetch debounce, backpressure, capacity ceilings." },
   { slug: "configuration", title: "Configuration Reference", description: "Every option, environment variable and default, and how to choose values for a project." },
   { slug: "protocol", title: "WebSocket Protocol", description: "Every /ws message and frame: live queries, many subscriptions per socket (sid), unsubscribe, sync." },
+  { slug: "remote", title: "Remote Live Queries", description: "Live queries another app answers: authorize on the app with the database, the relay (mogobase/relay) on the app without one." },
   {
     slug: "upgrading",
     title: "Upgrading mogobase",
     description:
-      "What changes in each release: every breaking change of a major (3.x → 4.0.0) and the optional adoption steps of a minor (4.1.0 → 4.2.0), each with how to find it in an app, the fix or adoption, and what to check.",
+      "What changes in each release: every breaking change of a major (3.x → 4.0.0) and the optional adoption steps of a minor (4.2.0 → 4.3.0), each with how to find it in an app, the fix or adoption, and what to check.",
   },
 ]
 

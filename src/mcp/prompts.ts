@@ -2,7 +2,9 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 
 const SETUP_PROMPT = `I want to add mogobase to this Next.js app.
 
-Follow this workflow:
+First: if this app has no database of its own and only shows data that another mogobase app owns, it is a relay: read \`mogobase://guide/remote\`, and follow its "relay" side with the scripts and the provider (\`session\` included) of step 3. Do not run \`mogobase_install\` there (it scaffolds an app with a database, over this app's own \`server.ts\`), and leave out what \`mogobase_check_setup\` finds missing of handlers, routes and MONGO_* variables.
+
+Otherwise, follow this workflow:
 
 1. Call the \`mogobase_check_setup\` tool to see what's already wired up and what's missing.
 2. Read the \`mogobase://guide/overview\` and \`mogobase://guide/setup\` resources so you know the full setup flow.
@@ -13,7 +15,8 @@ Follow this workflow:
    - Create or edit a client component that renders \`<MogobaseProvider>\` and mount it in \`app/layout.tsx\`. If the app has logins, pass \`session\` (the signed-in user's id, \`null\` when signed out, \`undefined\` while the auth state loads; \`mogobase://guide/provider\`, "Signing in and out").
 4. If I ask for a handler or model, read the matching guide (\`mogobase://guide/handlers\`, \`mogobase://guide/models\`) before writing code.
 5. Before setting any mogobase option (attachMogobaseWebSocket's, defineModel's, the sync engine's), read \`mogobase://guide/configuration\`: it lists every default and how to choose values for this project's shape — propose the few that should differ, with the reason.
-6. Always import handler code from \`"mogobase/runtime"\` — never \`"mogobase/server"\`.
+6. If the app also shows data that another mogobase app owns (it polls that app's HTTP API, for example), read \`mogobase://guide/remote\`: it can pass those live queries on to that app.
+7. Always import handler code from \`"mogobase/runtime"\` — never \`"mogobase/server"\`.
 
 Start by calling \`mogobase_check_setup\`.`
 
@@ -25,7 +28,7 @@ Follow this workflow:
 2. Check the installed version (\`node -p "require('mogobase/package.json').version"\`) and the MongoDB server version (4.0.0 and later need 4.2 or newer). Follow every section between the app's old version and the installed one.
 3. Do NOT run \`mogobase_install\` or \`npx mogobase install\` to refresh templates: it overwrites hooks, routes and server.ts that this app may have customised. Apply the guide's edits by hand.
 4. For each change in the guide, run its "Find" search. When nothing matches, note that the change does not apply. When something matches, apply its "Fix" and show me the diff.
-5. Do not apply optional adoption steps (for example 4.2.0's one socket per tab and \`session\`) unasked: propose the ones that fit this app, with the reason.
+5. Do not apply optional adoption steps (for example 4.2.0's one socket per tab and \`session\`, or 4.3.0's remote live queries) unasked: propose the ones that fit this app, with the reason.
 6. Read \`mogobase://guide/configuration\` and propose the options whose defaults do not fit this app, with the reason for each. Do not change them without asking me.
 7. Run the type check and the tests, start the server, and read the log for the warnings the guide lists.
 8. Report back:
