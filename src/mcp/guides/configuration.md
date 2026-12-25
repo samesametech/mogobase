@@ -69,6 +69,18 @@ No remote live queries here: neither `authorize` nor the relay.
 | `ws.setLiveQueryOptions({ maxSubscriptionsPerSocket, maxConcurrentRunsPerSocket, turnTimeoutMs, maxRerunRows, maxBufferedBytes })` | `32`, `4`, `5000`, `1000`, 1 MiB | attachMogobaseWebSocket's names and defaults (not `refetchMaxWaitMs`: re-runs here are not debounced, so there is no wait to bound). Call before the server takes connections; a later call adds to an earlier one; any other key is ignored with a warning. Every watch here is a change stream of its own. |
 | re-run debounce | `0` ms (fixed) | |
 
+## `createPowerSyncHandler(options)` and `mogobase generate` (native clients, trial)
+
+| Option | Default | |
+|---|---|---|
+| `authenticate` | required | Who is asking; null answers 401 and the device keeps its writes. |
+| `syncPolicy` | required | Which rows a person may write (`op: "push"` only). |
+| `key` | required | A P-256 private JWK with a `kid`, or its JSON (`generatePowerSyncKey()`), read on the first request. |
+| `audience` | required | One of the PowerSync service's `client_auth.audience`. |
+| `tokenSeconds` | 300 | At most 86400. A removed person reads on for this long. |
+
+An upload is at most 500 writes and 16 MiB (fixed). `mogobase generate swift|kotlin|streams --out <folder>` writes a client or the streams; `--package <name>` is the Kotlin package (default `mogobase`). See the `native` guide.
+
 ## `ctx.watch(model, pipelineOrFilter?, options?)`
 
 | Option | Default | What it does |
@@ -85,6 +97,8 @@ No remote live queries here: neither `authorize` nor the relay.
 | `stampIndexes` | all three (`updatedAt`, `deletedAt`, `createdAt`) | `false` for none, `{ createdAt: false }` to skip one. Sync needs `updatedAt`. |
 | `sync` | `false` | Opt in to sync (default-deny). |
 | `clientFields` | none — every field | The fields sync and `filterClientFields` let through. |
+| `streamWhere` | none — no native client has the model | Which rows a native client gets through PowerSync: a WHERE in its SQL (`userId = auth.user_id()`), or `"everyone"`. Needs `sync: true`. The only gate on those reads: the sync policy is asked for writes. See the `native` guide. |
+| `deviceIndexes` | none | SQLite indexes in native clients, each written as the ORDER BY it serves: `["done, createdAt DESC"]`. Client fields, `createdAt` and `updatedAt` only. |
 | `dbValidation` | `false` | Validate handler writes against the schema. |
 | `timeseries` | none | Make the collection a time-series one (no sync). |
 | `databases` | every database | Where the model lives: a list, or `(dbName) => boolean`. |

@@ -20,6 +20,12 @@ const GUIDES: Guide[] = [
   { slug: "protocol", title: "WebSocket Protocol", description: "Every /ws message and frame: live queries, many subscriptions per socket (sid), unsubscribe, sync." },
   { slug: "remote", title: "Remote Live Queries", description: "Live queries another app answers: authorize on the app with the database, the relay (mogobase/relay) on the app without one." },
   {
+    slug: "native",
+    title: "Native apps: Swift and Kotlin over PowerSync (trial)",
+    description:
+      "An iOS, macOS or Android app that reads and writes its own SQLite database, synced by PowerSync: streamWhere, createPowerSyncHandler and its options, the service's config, `mogobase generate swift | kotlin | streams`, the generated client's calls, types and limits.",
+  },
+  {
     slug: "upgrading",
     title: "Upgrading mogobase",
     description:

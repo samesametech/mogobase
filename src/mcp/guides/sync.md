@@ -178,7 +178,11 @@ Behavior:
 - `transform(doc, existing)` runs once per pushed row. Throw to reject: the
   row is treated as a conflict, and nothing is written. Its return value (or
   `doc` if you return `undefined`) becomes the persisted shape after a defensive
-  re-strip against `clientFields`. `doc` is what would be stored (4.3.0), but for
+  re-strip against `clientFields`. A `v.date()` is a `Date` in both, and a
+  `v.decimal128()` its text, as in a handler. To copy a stored `NaN` or `1E+60`
+  into another decimal field, return a `Decimal128`: such text is taken for one
+  only where that field already holds it. On a web push alone: a native app's
+  upload is refused with either, so leave the field out there. `doc` is what would be stored (4.3.0), but for
   the client's own `updatedAt`, and `createdAt` of a new row: a stored row's
   `createdAt` is its own, a client's deletion has both `_deleted: true` and a
   `deletedAt`, and without
@@ -253,12 +257,20 @@ mogobase setup uses. Message types:
 { type: "sync-subscribe", models: string[] }                          // C→S
 { type: "sync-stream",    model: string }                             // S→C, fires on any change in scope
 { type: "sync-pull",      model, checkpoint, batchSize }              // C→S
-{ type: "SyncPullResult", model, documents: SyncDoc[], checkpoint }   // S→C
+{ type: "SyncPullResult", model, documents: SyncDoc[], checkpoint, heldCheckpoint? }   // S→C
 { type: "sync-push",      model, rows: { assumedMasterState, newDocumentState }[] }  // C→S
 { type: "SyncPushResult", model, conflicts: SyncDoc[] }               // S→C
 ```
 
-A pull answers the rows changed after `checkpoint` (a numeric `updatedAt`), oldest first, at most `batchSize` (capped at 1000) — except that a batch never ends inside a group of rows sharing one `updatedAt`: the rest of that group comes in the same answer, past `batchSize`. A soft `deleteMany` stamps every row it deletes with one `updatedAt`, and a batch cut inside the group lost the rest of it for good (the next pull asks for rows after the checkpoint). A client keeps pulling while an answer is full (`documents.length >= batchSize`); one that stops at exactly `batchSize` must use `>=`. So a soft `deleteMany` of 100 000 rows is one pull answer of 100 000 tombstones for every client — and a client that pulls while such a write is still being applied (one `updateMany` of many rows takes seconds) gets the rows written so far, a checkpoint at their stamp, and never the rest (main behaves the same; holding checkpoints back a few seconds would close it, at a cost to every pull — not in 4.0.0). Delete very large sets in chunks of a few thousand rows (by `_id` range), each chunk a separate `deleteMany`: each write is then short, and each pull answer small.
+A pull answers the rows changed after `checkpoint` (a numeric `updatedAt`), oldest first, at most `batchSize` (capped at 1000) — except that a batch never ends inside a group of rows sharing one `updatedAt`: the rest of that group comes in the same answer, past `batchSize`. A soft `deleteMany` stamps every row it deletes with one `updatedAt`, and a batch cut inside the group lost the rest of it for good (the next pull asks for rows after the checkpoint). A client keeps pulling while an answer is full (`documents.length >= batchSize`); one that stops at exactly `batchSize` must use `>=`. So a soft `deleteMany` of 100 000 rows is one pull answer of 100 000 tombstones for every client — and a client that pulls while such a write is still being applied, more than 5 s after it began (see below), never gets the rest. Delete very large sets in chunks of a few thousand rows (by `_id` range), each chunk a separate `deleteMany`: each write is then short, and each pull answer small.
+
+**A write that shows late is not missed**, up to 5 s: a transaction's commit, a retry on a new primary, or a server whose clock is behind makes a row visible after others with a later stamp were pulled. So the answer that ends a pull (one that is not full, or empty) has a checkpoint at least 5 s behind the server's clock, and the next pull brings the rows of those seconds again. The bundled clients leave alone what they have. A client of your own:
+- does not apply a row again that it applied as it is: a tombstone would delete a row made anew since;
+- keeps the checkpoint of an empty answer too;
+- on a full answer goes on from `checkpoint`, and remembers the first `heldCheckpoint` it is given (a full answer has one if it reaches into those seconds). Once the pull ends, it goes on next time from the lower of the two: a page asked for late would otherwise go past a write that showed in between;
+- asks for at most 1000 rows, or it takes a full answer for the last one.
+
+**Known limit: an edit made right after another of the same row can be lost.** Until the row's last push has been answered and pulled back (a round trip or two), the server takes a further edit from an RxDB client for a conflict and keeps its own row, and the WatermelonDB store does the same to an edit of a row it has just created. Do not save on every keystroke: wait until the typing pauses.
 
 Rows whose `updatedAt` is a Date (an import's, or a caller's `new Date()`), and rows with no `updatedAt` but a numeric `createdAt` (written before sync), are pulled in order with the rest. Rows a pull cannot page — a string `updatedAt`, a `createdAt` that is not a number with no `updatedAt`, or no timestamp at all — come only in a client's first pull, ahead of the rest and at most one batch of them: the server warns once per model (`<model> has rows sync cannot page`). Stamp them before enabling sync, with the time of the fix — stamped with their own old date, a client whose checkpoint is already past it would never pull them — in chunks, so no pull answer carries them all (MongoDB 4.2+):
 
@@ -269,6 +281,10 @@ do {
   db.todos.updateMany({ _id: { $in: ids } }, [{ $set: { updatedAt: { $toLong: "$$NOW" } } }])
 } while (ids.length)
 ```
+
+### Decimals and dates
+
+The wire is JSON, and the browser's store keeps JSON: there a `v.decimal128()` is its text (`"12.50"`) and a `v.date()` its ISO text (`"2026-12-24T10:00:00.000Z"`). A handler that runs in the browser reads that text, may write a `Date` and may filter with one (`{ due: { $lt: new Date() } }`). A push turns both back into what the schema says before the `transform` sees the row, so MongoDB keeps a Decimal128 and a Date. A value that is neither (`"Room 5"`, more than 34 digits, or over 200 characters) is stored as the client sent it, since a push is not checked against the schema: refuse it in the `transform`. As everywhere, a decimal behind `.refine()`, in a union, a record, a tuple, a `v.lazy()`, an intersection or a transform stays text, and so does a date in a union.
 
 `SyncDoc` adds three sync-specific fields on top of your record:
 
@@ -324,7 +340,10 @@ it into its local store on the next pull.
 
 A policy `transform` that throws also produces a conflict: the client's write
 is rejected without modifying storage, and the stored row is returned if the
-client may pull it.
+client may pull it. So is a value nested more than 20 levels deep, and a row
+whose client fields pass 15 MiB, in a model with a `streamWhere` (native apps
+read it); the server logs each once per model. A delete is stored all the same,
+without the deep value.
 
 To customize on the client:
 
@@ -336,6 +355,8 @@ const syncOptions = {
   },
 }
 ```
+
+On WatermelonDB it is asked when a pull brings a newer version of a row with an edit not sent yet, or the server refuses an edit because its row is newer, and what it returns is kept and sent. It is not asked about an edit that the policy's `transform` refuses, which is put back, nor about a row deleted on the server, which is deleted on the device. Known limit: on RxDB it is asked about an edit the server refused, and only `remote` holds: a merged doc is not stored on either side.
 
 ## Status & lifecycle
 

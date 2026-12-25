@@ -156,6 +156,8 @@ Use `internalQuery()` / `internalMutation()` for handlers that only server code 
 - `dbValidation: true`: inserts, updates and replaces are checked against the schema before they reach MongoDB (`$set` / `$setOnInsert` as partial documents; aggregation-pipeline updates are not checked). A failure throws `[mogobase] Validation failed for <model>.<op>: …`.
 - `timeseries: { timeField, metaField?, … }`: creates a MongoDB time-series collection. It cannot be combined with `sync`.
 - `databases`: the databases the model lives in (a list or a predicate). See [Multiple databases](#multiple-databases).
+- `streamWhere: string`: for native apps, which rows a person can read on a device, as SQL. A model without it is in no stream and no generated client. See the [native guide](src/mcp/guides/native.md).
+- `deviceIndexes: string[]`: for native apps, SQLite indexes on the device, such as `["done, createdAt DESC"]`.
 
 ### 2. Wrap your app in `MogobaseProvider`
 
@@ -472,6 +474,7 @@ Known limits:
 | `mogobase/hooks` | client | `useQuery`, `useMutation`, `usePaginatedQuery`, the same hooks the installer copies |
 | `mogobase/server` | server only | `attachMogobaseWebSocket`, `runQuery` / `runMutation` for the route, `SyncPolicy` and other types |
 | `mogobase/server/sync` | server only | `pullChanges`, `pushChanges`, `streamChanges`, for the HTTP fallback or your own transport |
+| `mogobase/server/powersync` | server only | `createPowerSyncHandler`, for native apps over PowerSync (trial) |
 | `mogobase/relay` | server only | `attachMogobaseRelay`, for an app that passes live queries to another. Needs no MongoDB. |
 | `mogobase/db` | server only | The `DB` singleton, `Id`, `buildFilters`, `DataLoaderGenerate` |
 | `mogobase/client-db` | client only | The RxDB store, to pass as `clientDB`. Needs `rxdb`. |
@@ -484,6 +487,7 @@ Prefer `mogobase/runtime` for anything that may run in the browser.
 
 - `mogobase install` copies the hooks, routes and `server.ts` into your project (see [Installation](#installation)). It overwrites them, so to refresh files you have changed, follow the [upgrading guide](src/mcp/guides/upgrading.md) instead.
 - `mogobase dev` runs a standalone dev server (Hono) on `127.0.0.1:4000` that loads `./mogobase/*.ts`, for when you don't run Next.js.
+- `mogobase generate swift | kotlin | streams --out <folder>` writes a native app's typed client, or PowerSync's config (trial, see the [native guide](src/mcp/guides/native.md)).
 - `mogobase mcp` starts the bundled MCP server over stdio.
 
 ## AI assistants (MCP)
@@ -539,6 +543,7 @@ The guides below are served as resources at `mogobase://guide/<name>`.
 | [offline-backends](src/mcp/guides/offline-backends.md) | RxDB or WatermelonDB: when to pick which |
 | [sync](src/mcp/guides/sync.md) | Local-first sync: setup, security model, conflicts, limits |
 | [remote](src/mcp/guides/remote.md) | Live queries another app owns: `authorize` and the relay |
+| [native](src/mcp/guides/native.md) | Swift and Kotlin apps over PowerSync, with `mogobase generate` (trial) |
 | [configuration](src/mcp/guides/configuration.md) | Every option, environment variable and default |
 | [scaling](src/mcp/guides/scaling.md) | The shared change streams, debounce, backpressure, pool sizing, capacity |
 | [protocol](src/mcp/guides/protocol.md) | Every `/ws` message and frame, for writing your own client |
