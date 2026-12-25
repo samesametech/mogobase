@@ -3,6 +3,51 @@
 What changes in each release, and how to find and fix (or adopt) each change in an app: every breaking change of
 a major, and the optional steps of a minor. Written to be followed step by step by the app's AI agent.
 
+## 4.4.1 → next (unreleased): decimals in plain digits; `.env.local` over `.env`; sync keeps decimals and dates; native apps (trial)
+
+Five checks: B1 for an app with `v.decimal128()` fields, B2 for one with a variable in both `.env` and `.env.local`, B3 for one that syncs a model with a `v.decimal128()` or a `v.date()`, B4 for one with a sync client of its own, B5 for a `conflictResolver` on WatermelonDB. Native apps are optional: `mogobase://guide/native`.
+
+**B1. A decimal is read back without an exponent.** MongoDB writes some as `0E-8` or `1E+3`; handlers now read `0.00000000` and `1000` (an exponent past 40 either way stays). The number is the same, and so is what is stored.
+- Find: `rg -n 'decimal128' --glob '!node_modules'`, then code that compares, caches or keys by such a field's text.
+- Fix: compare by value, or by the plain text.
+- Verify: a stored zero or a round thousand shows as before, or better.
+
+**B2. `.env.local` wins over `.env`, as in Next.js.** `mogobase dev` and the installed `server.ts` gave a variable set in both the value of `.env`, so a local `MONGO_URI` could be ignored and the shared database written to. The host's own environment still wins over both.
+- Find: the variables that stand in both files, on each machine that runs the app, and `rg -n 'loadDotenv' server.ts`.
+- Fix: `mogobase dev` needs none. In the app's own `server.ts`, which an upgrade does not touch, put `.env.local` first: `loadDotenv({ path: [path.join(cwd, ".env.local"), path.join(cwd, ".env")] })`. Where `.env`'s value was the wanted one, take the variable out of `.env.local`.
+- Verify: the app connects to the database that `.env.local` names.
+
+**B3. Sync stores a `v.decimal128()` as a Decimal128 and a `v.date()` as a Date.** Until now a web client's push stored a decimal as text or as `{ "$numberDecimal": "12.5" }`, and a date as text. Rows stored so stay so until repaired, and new ones no longer match a query written for text. The policy's `transform` now sees a `Date` and a decimal's text, in the row and in `existing`.
+- Find: each `defineModel` with `sync: true` whose schema has `v.date()` or `v.decimal128()`, then for each such field `db.orders.countDocuments({ price: { $type: ["string", "object"] } })` and `db.orders.countDocuments({ due: { $type: "string" } })`; code and transforms that take such a date for text (`.slice(0, 10)`, a comparison with a string, a transform that parses it).
+- Fix: upgrade the servers first, then repair the rows, with a new stamp so that clients pull them (MongoDB 5.0+; in chunks by `_id` on a large collection). A value that is no decimal or date (`"NaN"`, or a number of more than 34 digits, which MongoDB would round, too) stays as it is. **A field inside a list needs `inList`**: given the path `$lines.cost` itself, the update would write the whole list of costs into every item.
+
+```js
+const stamp = { updatedAt: { $toLong: "$$NOW" } }
+const toDecimal = (field) => ({ $let: { vars: { text: { $convert: { input: { $cond: [{ $eq: [{ $type: field }, "object"] }, { $getField: { field: { $literal: "$numberDecimal" }, input: field } }, field] }, to: "string", onError: "", onNull: "" } } }, in: { $cond: [{ $and: [{ $regexMatch: { input: "$$text", regex: "^-?[0.]*+([0-9][.]?){0,34}+(E.*)?$" } }, { $regexMatch: { input: "$$text", regex: "^-?[0-9]++([.][0-9]++)?(E[+-]?[0-9]+)?$" } }] }, { $convert: { input: "$$text", to: "decimal", onError: field } }, field] } } })
+const toDate = (field) => ({ $convert: { input: field, to: "date", onError: field, onNull: field } })
+const inList = (list, name, to) => ({ $map: { input: list, as: "item", in: { $cond: [{ $in: [{ $type: `$$item.${name}` }, ["string", "object"]] }, { $mergeObjects: ["$$item", { [name]: to(`$$item.${name}`) }] }, "$$item"] } } })
+
+db.orders.updateMany({ price: { $type: ["string", "object"] } }, [{ $set: { price: toDecimal("$price"), ...stamp } }])
+db.orders.updateMany({ due: { $type: "string" } }, [{ $set: { due: toDate("$due"), ...stamp } }])
+// prices: v.array(v.decimal128())
+db.orders.updateMany({ prices: { $elemMatch: { $type: ["string", "object"] } } }, [{ $set: { prices: { $map: { input: "$prices", as: "item", in: toDecimal("$$item") } }, ...stamp } }])
+// lines: v.array(v.object({ cost: v.decimal128() })); a list within a list needs a $map of its own around this
+db.orders.updateMany({ lines: { $elemMatch: { cost: { $type: ["string", "object"] } } } }, [{ $set: { lines: inList("$lines", "cost", toDecimal), ...stamp } }])
+```
+
+  Browsers keep a decimal they pulled before as an object until its row is pulled again. If there are many, change the provider's `dbName` once the clients have pushed what they hold: a new store pulls everything. Dates that an RxDB store saved as `{}` cannot be brought back.
+- Verify: the counts are 0, but for values that are no decimal or date; a row edited in the browser keeps its decimal and its date in MongoDB.
+
+**B4. A pull's last answer has a checkpoint up to 5 s back, and the next one brings those seconds' rows again.** The bundled clients need nothing.
+- Find: `rg -n 'sync-pull|SyncPullResult|action=pull' --glob '!node_modules'`, in a client of the app's own.
+- Fix: it stops at an answer that is not full (`documents.length < batchSize`), not at an empty one only, asks for at most 1000 rows, takes a row it has once more without undoing an edit made since, and goes back to the first `heldCheckpoint` of its full answers once it has stopped (sync guide).
+- Verify: after a write the client pulls, and comes to rest.
+
+**B5. On WatermelonDB, `conflictResolver` gets rows, and is asked about conflicts alone.** It got WatermelonDB's raw records (`{ id, data, … }`, the row as JSON text in `data`), and for every pulled row the device had; returning `remote`, as the guide said to, made the device send each such row back without end.
+- Find: `rg -n 'conflictResolver' --glob '!node_modules'`, in an app on `mogobase/client-db/watermelon`.
+- Fix: read and return rows as handlers see them (`{ _id, …, updatedAt }`), without `JSON.parse(local.data)`.
+- Verify: a change on the server reaches the device, and the device sends no `sync-push` for it.
+
 ## 4.4.0 → 4.4.1: a security fix, nothing to change
 
 `npm i mogobase@^4.4.1`, soon if clients can call a paginated query or write a `v.decimal128()` field: a request of very long decimals blocked the server for seconds. So did one nested thousands of levels deep, which any client of a live query or of sync can send.

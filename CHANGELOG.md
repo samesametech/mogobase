@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Native apps (Swift, Kotlin) over PowerSync: a trial.** `mogobase generate swift | kotlin | streams`, `mogobase/server/powersync`, and the `defineModel` options `streamWhere` and `deviceIndexes`. Guide: `mogobase://guide/native`. An app that uses none of them needs no change.
+
+### Fixed
+
+- **Sync keeps decimals and dates.** A web client pulled a `v.decimal128()` as `{ "$numberDecimal": … }`, and its next push stored that, or a date's text, in place of the Decimal128 or the Date. They are now text in the browser and turned back by the push. Rows damaged before need a repair: upgrading guide, "4.4.1 → next".
+- **Sync misses no write that shows late**: one whose transaction committed, or which was retried, after a later stamp was pulled, or whose server's clock was behind, was never pulled. The end of a pull now holds its checkpoint 5 s behind the clock, and the next brings those seconds again.
+- **A WatermelonDB client sends what was written while it was offline.** A request that found no connection went on waiting for an answer and took the next one's, so that after a reconnect sync hung until the connection dropped again.
+- **A WatermelonDB client with a `conflictResolver` no longer sends rows back without end** (hundreds of pushes a second after one change on the server). It is given rows, not raw records, and only where there is a conflict. An edit the server refuses is put back at once.
+- **A sync client with a `batchSize` over 1000 pulls everything**: it took the server's 1000 rows for the last ones. And the WatermelonDB engine keeps no checkpoint of a pull that failed before its rows were stored.
+- **The RxDB store keeps a `Date`** a handler writes (as ISO text; it was stored as `{}`), and a filter with a `Date` finds rows in both offline stores.
+- **A schema that holds itself** (a tree of comments, through a getter) no longer overflows the stack when mogobase looks for its decimal fields.
+- **A filter in a live query's watch or on the WatermelonDB offline store takes NaN for NaN**, as MongoDB does, and a key held as undefined is no longer taken for another key that is missing.
+- **Bytes and Maps in a watch's or a policy's filter are kept whole**: within an `$expr`, a Buffer was taken apart into its numbers and matched nothing. And a live query whose filter holds a Buffer hears of a row with the same bytes.
+- **`mogobase --version`** says which version is installed; it always said 1.0.0.
+
+### Changed
+
+- **`.env.local` wins over `.env`** in `mogobase dev` and the `server.ts` template, as in Next.js: a variable set in both had `.env`'s value. A `server.ts` already in an app keeps its order until changed. Upgrading guide: "4.4.1 → next".
+- **A `v.decimal128()` value whose text had an exponent is read back in plain digits**: `0E-8` as `0.00000000`, `1E+3` as `1000` (an exponent past 40 either way stays). The number is the same and what is stored is untouched. Upgrading guide: "4.4.1 → next".
+
 ## 4.4.1
 
 ### Security
