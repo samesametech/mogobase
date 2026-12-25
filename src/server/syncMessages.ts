@@ -59,7 +59,7 @@ export async function syncPushFrame(
       transform: decision.transform,
       pullFilter: () => pullableFilter(policy, model, headers),
     })
-    return { type: "SyncPushResult", model, conflicts: rs.conflicts }
+    return { type: "SyncPushResult", model, ...rs }
   } catch (error) {
     return pushFailedFrame({ model }, formatError(error))
   }

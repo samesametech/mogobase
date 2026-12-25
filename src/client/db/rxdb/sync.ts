@@ -17,7 +17,7 @@ import type {
   SyncPullResult,
   SyncPushResult,
 } from "@/client/sync-types"
-import { MAX_PULL_BATCH, pullEnd, SYNC_RECONNECT_MAX_MS } from "@/client/sync-types"
+import { MAX_PUSH_ROWS, pullEnd, syncBatchSize, SYNC_RECONNECT_MAX_MS } from "@/client/sync-types"
 import { openClientSocket, type ClientSocket } from "@/runtime/clientSocket"
 
 type PullResp = Pick<SyncPullResult, "documents" | "checkpoint" | "heldCheckpoint">
@@ -25,8 +25,9 @@ type PendingPull = {
   resolve: (rs: PullResp) => void
   reject: (err: any) => void
 }
+type PushResp = Pick<SyncPushResult, "conflicts" | "stored">
 type PendingPush = {
-  resolve: (rs: { conflicts: SyncDoc[] }) => void
+  resolve: (rs: PushResp) => void
   reject: (err: any) => void
 }
 
@@ -43,7 +44,7 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
   const { Subject } = await import("rxjs")
 
   const wsUrl = options.wsUrl || defaultWsUrl()
-  const batchSize = options.batchSize ?? 200
+  const batchSize = syncBatchSize(options.batchSize)
 
   const targetModels: string[] =
     options.models && options.models.length > 0
@@ -121,7 +122,7 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
       if ((msg as any).success === false || (msg as any).error) {
         next.reject(new Error((msg as any).error || "sync-push failed"))
       } else {
-        next.resolve({ conflicts: r.conflicts || [] })
+        next.resolve({ conflicts: r.conflicts || [], stored: r.stored })
       }
       return
     }
@@ -159,7 +160,7 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
     })
   }
 
-  function awaitPush(model: string): Promise<{ conflicts: SyncDoc[] }> {
+  function awaitPush(model: string): Promise<PushResp> {
     return new Promise((resolve, reject) => {
       const q = pendingPushes.get(model) || []
       q.push({ resolve, reject })
@@ -175,6 +176,97 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
     // RxDB drops the checkpoint of an empty answer, which ends a pull of full batches: the server's word where to go on.
     let goOnFrom: number | null = null
     let held: number | undefined
+    // The server's stamps for the rows it stored. RxDB takes a row as it was sent for the server's version: named by the
+    // device's own stamp, the next edit of it was a conflict.
+    const stamps = new Map<string, { sent: number; stored: number; given: Map<number, SyncDoc> }>()
+    const asStored = (doc: SyncDoc): SyncDoc => {
+      const stamp = stamps.get(doc._id)
+      return stamp?.sent === doc.updatedAt ? { ...doc, updatedAt: stamp.stored } : doc
+    }
+
+    const sameContent = (a: SyncDoc, b: SyncDoc) => {
+      const content = (doc: any) => ({ ...doc, createdAt: 0, updatedAt: 0, deletedAt: !!doc.deletedAt, _deleted: !!(doc._deleted || doc.deletedAt) })
+      return collection.conflictHandler.isEqual(content(a), content(b), "sync-content")
+    }
+    // The server's row, put into the store by another tab, is no edit. Two tabs pushed such rows to each other without end; named
+    // as made on an older one, it is always a conflict. The stamp alone does not tell: an edit can have the same millisecond.
+    const isServers = (doc: SyncDoc) => {
+      const given = stamps.get(doc._id)?.given.get(doc.updatedAt)
+      return !!given && sameContent(given, doc)
+    }
+    /** What a transform made of a row this tab sent is known from the server's own word alone. */
+    const heard = (docs: SyncDoc[]) => {
+      for (const doc of docs) {
+        const given = stamps.get(doc._id)?.given
+        if (given?.has(doc.updatedAt)) given.set(doc.updatedAt, doc)
+      }
+    }
+    const assumed = ({ newDocumentState: doc, assumedMasterState }: any) =>
+      isServers(doc) ? { ...doc, updatedAt: doc.updatedAt - 1 } : assumedMasterState ? asStored(assumedMasterState) : null
+
+    // RxDB stores what `resolve` answers and sends it; a merge answered by the push itself, it takes for the server's row.
+    // The app is asked in the push all the same, which RxDB repeats when the resolver throws.
+    const merged = new Map<string, SyncDoc>()
+    collection.conflictHandler = {
+      ...collection.conflictHandler,
+      resolve: async ({ realMasterState: theirs }: any) => merged.get(theirs._id) ?? theirs,
+    }
+    // Rows stored by a push that then failed here, since the resolver threw: RxDB sends that batch again.
+    const unheard = new Set<string>()
+    const merge = (theirs: SyncDoc, { newDocumentState: mine, assumedMasterState }: any) => {
+      merged.delete(theirs._id)
+      // No newer than the row the edit was made on: the policy refused it, as it would a merge.
+      const base = assumedMasterState ? asStored(assumedMasterState) : mine
+      if (theirs._deleted || isServers(mine) || theirs.updatedAt <= base.updatedAt) return void unheard.delete(theirs._id)
+      // This device's own row, in a batch sent again: no conflict. The stamp alone is no proof: a late pull may have put an older row under the edit.
+      const own = unheard.has(theirs._id) && theirs.updatedAt === stamps.get(theirs._id)?.stored
+      if (!own && !options.conflictResolver) return
+      // Copies: the app may change what it is given, and `theirs` is what the push answers.
+      const pick = own ? mine : options.conflictResolver!(model, structuredClone(mine), structuredClone(theirs))
+      const doc = { ...pick, _deleted: !!(pick._deleted || pick.deletedAt) }
+      // Its own stamp: with theirs, it could not be told from their row.
+      if (!sameContent(doc, theirs))
+        merged.set(theirs._id, { ...doc, updatedAt: Math.max(Date.now(), theirs.updatedAt + 1) })
+    }
+
+    // RxDB sends a large write's batches side by side, and answers are told apart by their order alone.
+    let turn: Promise<unknown> = Promise.resolve()
+
+    const push = async (rows: any[]): Promise<any[]> => {
+      setStatus("pushing")
+      const pending = awaitPush(model)
+      const sent = sendOrThrow({
+        type: "sync-push",
+        model,
+        rows: rows.map((r) => ({
+          assumedMasterState: assumed(r),
+          newDocumentState: r.newDocumentState,
+        })),
+      })
+      if (!sent) {
+        // WS isn't open. Returning [] would tell RxDB the batch was
+        // pushed successfully and the local rows would be marked clean,
+        // silently dropping offline edits. Throw so RxDB keeps the rows
+        // dirty and retries after retryTime.
+        const q = pendingPushes.get(model)
+        if (q?.length) q.pop()
+        setStatus(reconnecting ? "idle" : "error")
+        throw new Error("sync-push: WebSocket not open")
+      }
+      const rs = await pending
+      setStatus("live")
+      const byId = new Map(rows.map((r) => [r.newDocumentState._id, r]))
+      for (const { _id, updatedAt } of rs.stored ?? []) {
+        const sent = byId.get(_id).newDocumentState
+        const given = new Map([...(stamps.get(_id)?.given ?? []), [updatedAt, sent] as const].slice(-5)) // what another tab still writes is seconds old
+        stamps.set(_id, { sent: sent.updatedAt, stored: updatedAt, given })
+        unheard.add(_id)
+      }
+      heard(rs.conflicts)
+      for (const theirs of rs.conflicts) merge(theirs, byId.get(theirs._id))
+      for (const { _id } of rs.stored ?? []) unheard.delete(_id)
+      return rs.conflicts
+    }
 
     const replication = replicateRxCollection({
       collection,
@@ -183,7 +275,7 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
       retryTime: 5000,
       deletedField: "_deleted",
       pull: {
-        batchSize: Math.min(batchSize, MAX_PULL_BATCH),
+        batchSize,
         stream$: subj.asObservable(),
         async handler(checkpointOrNull: any, batch: number) {
           setStatus("pulling")
@@ -208,6 +300,7 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
             throw new Error("sync-pull: WebSocket not open")
           }
           const rs = await pending
+          heard(rs.documents)
           held ??= rs.heldCheckpoint
           let next = rs.checkpoint
           if (rs.documents.length < batch) {
@@ -223,39 +316,11 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
         },
       },
       push: {
-        batchSize,
-        async handler(rows: any[]) {
-          setStatus("pushing")
-          const pending = awaitPush(model)
-          const sent = sendOrThrow({
-            type: "sync-push",
-            model,
-            rows: rows.map((r) => ({
-              assumedMasterState: r.assumedMasterState ?? null,
-              newDocumentState: r.newDocumentState,
-            })),
-          })
-          if (!sent) {
-            // WS isn't open. Returning [] would tell RxDB the batch was
-            // pushed successfully and the local rows would be marked clean,
-            // silently dropping offline edits. Throw so RxDB keeps the rows
-            // dirty and retries after retryTime.
-            const q = pendingPushes.get(model)
-            if (q?.length) q.pop()
-            setStatus(reconnecting ? "idle" : "error")
-            throw new Error("sync-push: WebSocket not open")
-          }
-          const rs = await pending
-          setStatus("live")
-          // RxDB conflict resolution path.
-          if (options.conflictResolver) {
-            return rs.conflicts.map((c) => {
-              const local = rows.find((r) => r.newDocumentState?._id === c._id)?.newDocumentState
-              if (!local) return c
-              return options.conflictResolver!(model, local as SyncDoc, c)
-            })
-          }
-          return rs.conflicts as any[]
+        batchSize: Math.min(batchSize, MAX_PUSH_ROWS),
+        handler(rows: any[]) {
+          const mine = turn.then(() => push(rows))
+          turn = mine.catch(() => {})
+          return mine
         },
       },
     })

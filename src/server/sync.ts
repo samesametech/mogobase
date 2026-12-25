@@ -47,7 +47,7 @@ import { fromJson } from "@/runtime/wire"
 import { MAX_ROW_BYTES, sentBytes } from "./powersyncRow"
 import { claimOwnStream, openChangeStreamWatch, openHubStream, streamStarted, warnOwnStream, warnUnnarrowed } from "./changeStreamWatch"
 import type { OpenWatch } from "./liveQuery"
-import { MAX_PULL_BATCH, type SyncDoc, type SyncPushRow } from "@/client/sync-types"
+import { MAX_PULL_BATCH, MAX_PUSH_ROWS, type SyncDoc, type SyncPushRow } from "@/client/sync-types"
 import {
   getClientFields,
   getModelZodSchema,
@@ -137,7 +137,7 @@ function pageKey(doc: any): number {
   if (key === undefined && updated == null) key = numberOf(doc?.createdAt)
   return key !== undefined && Number.isFinite(key) ? key : 0
 }
-const MAX_PUSH_ROWS = 500
+
 const ENGINE_PUSH_FIELDS = new Set<string>([...CLIENT_ENGINE_FIELDS, "_deleted"])
 
 // Per-request policy plumbing. Pull receives `extraFilter` (merged into the
@@ -610,6 +610,7 @@ export async function pullChanges(args: SyncPullOptions): Promise<{
 
 export async function pushChanges(args: SyncPushOptions): Promise<{
   conflicts: SyncDoc[]
+  stored: { _id: string; updatedAt: number }[]
 }> {
   const { model, transform } = args
   requireSyncEnabled(model)
@@ -626,12 +627,13 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
   const schema = getModelZodSchema(model)
 
   const conflicts: SyncDoc[] = []
+  const stored: { _id: string; updatedAt: number }[] = []
   // The stored row as a pull would give it, to a client that may pull it.
   let pullable: Record<string, any> | null | undefined = args.pullFilter ? undefined : {}
   const conflict = async (_id: any) => {
     if (pullable === undefined) pullable = await args.pullFilter!()
-    const stored = pullable && (await collection.findOne(combineFilter({ _id }, pullable), { projection: buildProjection(model) }))
-    if (stored) conflicts.push(readable(model, toSyncDoc(stored)))
+    const row = pullable && (await collection.findOne(combineFilter({ _id }, pullable), { projection: buildProjection(model) }))
+    if (row) conflicts.push(readable(model, toSyncDoc(row)))
   }
 
   for (const row of incomingRows) {
@@ -726,18 +728,23 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
       const { _id: _omit, ...overlay } = next
       // Only over the row that was read, checked and given to the transform.
       const { matchedCount } = await collection.updateOne({ _id: _id as any, updatedAt: readAt }, { $set: overlay })
-      if (!matchedCount) await conflict(_id)
+      if (!matchedCount) {
+        await conflict(_id)
+        continue
+      }
     } else {
       try {
         await collection.insertOne(next)
       } catch (err) {
         if (!isDuplicateId(err)) throw err
         await conflict(_id)
+        continue
       }
     }
+    stored.push({ _id, updatedAt: next.updatedAt })
   }
 
-  return { conflicts }
+  return { conflicts, stored }
 }
 
 // A find-style filter as a change-stream $match pipeline: `{ userId: "bob" }` becomes

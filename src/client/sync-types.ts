@@ -42,6 +42,12 @@ export const MAX_PULL_BATCH = 1000
 export const pullEnd = (checkpoint: number | null, held: number | undefined): number | null =>
   held === undefined || checkpoint === null ? checkpoint : Math.min(checkpoint, held)
 
+/** `syncOptions.batchSize`, or the default for what is no size: unread, NaN marked rows as sent and 0 never ended. */
+export const syncBatchSize = (size: number | undefined): number => (size !== undefined && size >= 1 ? Math.min(Math.floor(size), MAX_PULL_BATCH) : 200)
+
+/** The most rows a push may hold. */
+export const MAX_PUSH_ROWS = 500
+
 export type SyncPushRow = {
   assumedMasterState: SyncDoc | null
   newDocumentState: SyncDoc
@@ -57,6 +63,8 @@ export type SyncPushResult = {
   type: "SyncPushResult"
   model: string
   conflicts: SyncDoc[]
+  /** The rows it stored, with the server's stamps: an edit made meanwhile is a further edit of that version, not a conflict. */
+  stored?: { _id: string; updatedAt: number }[]
 }
 
 export type SyncWireMessage =

@@ -84,7 +84,7 @@ describe("a push's conflicts show what a pull would", () => {
   it("someone who may push and not pull is shown none", async () => {
     setHonoSyncPolicy(({ op }) => ({ allow: op === "push" }))
     const res = await app.request("/api/sync?action=push", { method: "POST", body: JSON.stringify({ model: LISTED, rows: [stale("own")] }), headers: { "content-type": "application/json" } })
-    expect(await res.json()).toEqual({ conflicts: [] })
+    expect(await res.json()).toEqual({ conflicts: [], stored: [] })
   })
 
   it("a pull policy that throws fails the push, rather than answer as if there were no conflict", async () => {
@@ -114,7 +114,7 @@ describe("a push's conflicts show what a pull would", () => {
     const rows = DB.db.collection<any>("push_streamed")
     await rows.insertOne({ _id: "deep", any: nested(25), updatedAt: 1, deletedAt: null })
     for (const _id of ["deep", "never-stored"]) {
-      expect(await push("push_streamed", { _id, any: nested(21), _deleted: true, updatedAt: Date.now() })).toEqual({ conflicts: [] })
+      expect(await push("push_streamed", { _id, any: nested(21), _deleted: true, updatedAt: Date.now() })).toMatchObject({ conflicts: [], stored: [{ _id }] })
       expect((await rows.findOne({ _id })).deletedAt).toBeTypeOf("number")
     }
     expect((await rows.findOne({ _id: "deep" })).any).toEqual(nested(25))
