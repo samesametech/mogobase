@@ -108,7 +108,7 @@ Sync is per socket, not per `sid`: a new `sync-subscribe` replaces the socket's 
 | `MutationResult` | `{ type, success: false, error, sid?, rid? }` | A `mutation` message (refused). |
 | `sync-stream` | `{ type: "sync-stream", model }` | Something changed in `model` for this client: pull. |
 | `SyncPullResult` | `{ type, model, documents, checkpoint, heldCheckpoint? }` · `{ type, model, success: false, error, documents: [], checkpoint }` | The answer to `sync-pull` (`"Forbidden"` when the policy refuses). `heldCheckpoint`: on a full answer with rows of the last 5 s, where to go on from once the pull has ended (sync guide). |
-| `SyncPushResult` | `{ type, model, conflicts }` · `{ type, model, success: false, error, conflicts: [] }` | The answer to `sync-push`. |
+| `SyncPushResult` | `{ type, model, conflicts, stored: { _id, updatedAt }[] }` · `{ type, model, success: false, error, conflicts: [] }` | The answer to `sync-push`; `stored` has the server's stamps of the rows it wrote (sync guide). |
 | error | `{ success: false, error, sid?, rid? }` | No `type`: `"Invalid JSON"`, `"Invalid message"`, `"Name is required"`, `"Unknown type: …"`. |
 | too deep | `{ type?, success: false, error, sid?, rid? }`, `error: "Message nested more than 200 levels"` | Since 4.4.1. With the type of the answer to a `query`, `paginated-query`, `sync-pull` or `sync-push` (these two also `model`), none for another message. A subscription the `sid` had goes on. MongoDB stores at most 180 levels. |
 

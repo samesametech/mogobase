@@ -5,7 +5,7 @@ a major, and the optional steps of a minor. Written to be followed step by step 
 
 ## 4.4.1 → next (unreleased): decimals in plain digits; `.env.local` over `.env`; sync keeps decimals and dates; native apps (trial)
 
-Five checks: B1 for an app with `v.decimal128()` fields, B2 for one with a variable in both `.env` and `.env.local`, B3 for one that syncs a model with a `v.decimal128()` or a `v.date()`, B4 for one with a sync client of its own, B5 for a `conflictResolver` on WatermelonDB. Native apps are optional: `mogobase://guide/native`.
+Seven checks: B1 for an app with `v.decimal128()` fields, B2 for one with a variable in both `.env` and `.env.local`, B3 for one that syncs a model with a `v.decimal128()` or a `v.date()`, B4 for one with a sync client of its own, B5 for a `conflictResolver` on WatermelonDB, B6 for one on RxDB, B7 for an app with a sync client of its own that pushes. Native apps are optional: `mogobase://guide/native`.
 
 **B1. A decimal is read back without an exponent.** MongoDB writes some as `0E-8` or `1E+3`; handlers now read `0.00000000` and `1000` (an exponent past 40 either way stays). The number is the same, and so is what is stored.
 - Find: `rg -n 'decimal128' --glob '!node_modules'`, then code that compares, caches or keys by such a field's text.
@@ -47,6 +47,16 @@ db.orders.updateMany({ lines: { $elemMatch: { cost: { $type: ["string", "object"
 - Find: `rg -n 'conflictResolver' --glob '!node_modules'`, in an app on `mogobase/client-db/watermelon`.
 - Fix: read and return rows as handlers see them (`{ _id, …, updatedAt }`), without `JSON.parse(local.data)`.
 - Verify: a change on the server reaches the device, and the device sends no `sync-push` for it.
+
+**B6. On RxDB, what a `conflictResolver` returns now counts.** A merged row, or `local`, is stored and sent; before, the device and the server both kept the server's row.
+- Find: `rg -n 'conflictResolver' --glob '!node_modules'`, in an app on `mogobase/client-db`.
+- Fix: check that it returns the row you want kept: one that returned `local` now overwrites the server's newer row.
+- Verify: change one row on a device that is offline and on the server, reconnect: both have what the resolver returned.
+
+**B7. For a sync client of the app's own (optional): a push's answer has `stored`.** It names the rows the server wrote, with the `updatedAt` it gave each. Without it, an edit made before the row is pulled back is judged by the device's older stamp, and lost.
+- Find: `rg -n 'sync-push|action=push' --glob '!node_modules'`.
+- Fix: send the next edit of such a row with that `updatedAt` in `assumedMasterState`; see "An edit made right after another" in the sync guide.
+- Verify: change one row twice within a second: the server has the second.
 
 ## 4.4.0 → 4.4.1: a security fix, nothing to change
 

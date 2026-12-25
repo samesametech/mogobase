@@ -216,7 +216,8 @@ timestamps to win a conflict can still lose subsequent writes.
 
 `pushChanges` rejects batches larger than 500 rows with
 `Push batch exceeds 500 rows`. The whole batch is rejected (not silently
-truncated) so the client knows to reduce its push size.
+truncated) so the client knows to reduce its push size. The bundled clients
+send more in several pushes.
 
 ### 6. Soft-delete invariant
 
@@ -259,7 +260,7 @@ mogobase setup uses. Message types:
 { type: "sync-pull",      model, checkpoint, batchSize }              // C→S
 { type: "SyncPullResult", model, documents: SyncDoc[], checkpoint, heldCheckpoint? }   // S→C
 { type: "sync-push",      model, rows: { assumedMasterState, newDocumentState }[] }  // C→S
-{ type: "SyncPushResult", model, conflicts: SyncDoc[] }               // S→C
+{ type: "SyncPushResult", model, conflicts: SyncDoc[], stored: { _id, updatedAt }[] }  // S→C
 ```
 
 A pull answers the rows changed after `checkpoint` (a numeric `updatedAt`), oldest first, at most `batchSize` (capped at 1000) — except that a batch never ends inside a group of rows sharing one `updatedAt`: the rest of that group comes in the same answer, past `batchSize`. A soft `deleteMany` stamps every row it deletes with one `updatedAt`, and a batch cut inside the group lost the rest of it for good (the next pull asks for rows after the checkpoint). A client keeps pulling while an answer is full (`documents.length >= batchSize`); one that stops at exactly `batchSize` must use `>=`. So a soft `deleteMany` of 100 000 rows is one pull answer of 100 000 tombstones for every client — and a client that pulls while such a write is still being applied, more than 5 s after it began (see below), never gets the rest. Delete very large sets in chunks of a few thousand rows (by `_id` range), each chunk a separate `deleteMany`: each write is then short, and each pull answer small.
@@ -270,7 +271,7 @@ A pull answers the rows changed after `checkpoint` (a numeric `updatedAt`), olde
 - on a full answer goes on from `checkpoint`, and remembers the first `heldCheckpoint` it is given (a full answer has one if it reaches into those seconds). Once the pull ends, it goes on next time from the lower of the two: a page asked for late would otherwise go past a write that showed in between;
 - asks for at most 1000 rows, or it takes a full answer for the last one.
 
-**Known limit: an edit made right after another of the same row can be lost.** Until the row's last push has been answered and pulled back (a round trip or two), the server takes a further edit from an RxDB client for a conflict and keeps its own row, and the WatermelonDB store does the same to an edit of a row it has just created. Do not save on every keystroke: wait until the typing pauses.
+**An edit made right after another of the same row** is a further edit, not a conflict: a push's answer names the rows it stored and the `updatedAt` the server gave each (`stored`). A client of your own sends the next edit of such a row with that `updatedAt`, in `assumedMasterState` or, without one, in `newDocumentState` where its own clock is behind it. Known limit: the bundled clients keep these in memory, so an edit made in the moment after a reload, in another tab, or after the connection dropped with a push stored but not answered, before the row was pulled back, still loses to the row's own last push.
 
 Rows whose `updatedAt` is a Date (an import's, or a caller's `new Date()`), and rows with no `updatedAt` but a numeric `createdAt` (written before sync), are pulled in order with the rest. Rows a pull cannot page — a string `updatedAt`, a `createdAt` that is not a number with no `updatedAt`, or no timestamp at all — come only in a client's first pull, ahead of the rest and at most one batch of them: the server warns once per model (`<model> has rows sync cannot page`). Stamp them before enabling sync, with the time of the fix — stamped with their own old date, a client whose checkpoint is already past it would never pull them — in chunks, so no pull answer carries them all (MongoDB 4.2+):
 
@@ -356,7 +357,7 @@ const syncOptions = {
 }
 ```
 
-On WatermelonDB it is asked when a pull brings a newer version of a row with an edit not sent yet, or the server refuses an edit because its row is newer, and what it returns is kept and sent. It is not asked about an edit that the policy's `transform` refuses, which is put back, nor about a row deleted on the server, which is deleted on the device. Known limit: on RxDB it is asked about an edit the server refused, and only `remote` holds: a merged doc is not stored on either side.
+It is asked when the server refuses an edit because its row is newer (on WatermelonDB also when a pull brings a newer version of a row with an edit not sent yet), and what it returns is kept and sent, with an `updatedAt` of its own. If it throws, the edit stays and it is asked again: until it answers, the model's other edits wait too (on WatermelonDB, all of sync), so return `remote` for a row it cannot merge. Where the policy's `transform` changes a field, take that field from `remote`: taken from `local`, or with `local` returned whole, two open tabs of an RxDB app send the row back and forth for as long as both are open. And without a `conflictResolver`, two open tabs of an RxDB app may lose the last of several quick edits of one row: give it one that merges. It is not asked about an edit that the policy's `transform` refuses, which is put back, nor about a row deleted on the server, which is deleted on the device.
 
 ## Status & lifecycle
 

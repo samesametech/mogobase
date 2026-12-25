@@ -13,6 +13,9 @@
 - **A WatermelonDB client sends what was written while it was offline.** A request that found no connection went on waiting for an answer and took the next one's, so that after a reconnect sync hung until the connection dropped again.
 - **A WatermelonDB client with a `conflictResolver` no longer sends rows back without end** (hundreds of pushes a second after one change on the server). It is given rows, not raw records, and only where there is a conflict. An edit the server refuses is put back at once.
 - **A sync client with a `batchSize` over 1000 pulls everything**: it took the server's 1000 rows for the last ones. And the WatermelonDB engine keeps no checkpoint of a pull that failed before its rows were stored.
+- **An edit made right after another of the same row is no longer lost.** Until the first was pulled back, the server took the second for a conflict (RxDB), or the first's echo overwrote it (WatermelonDB, a row just created). A push's answer now has `stored`, the server's stamps. A `/api/sync` route that answers `pushChanges`' result, as the template does, passes it on.
+- **More than 500 rows changed at once are sent**, in several pushes: the server refused them whole, and a WatermelonDB client, or an RxDB one with a `batchSize` over 500, never sent them.
+- **A row merged by a `conflictResolver` on RxDB is stored on both sides**; only a resolver that returned the server's row worked.
 - **The RxDB store keeps a `Date`** a handler writes (as ISO text; it was stored as `{}`), and a filter with a `Date` finds rows in both offline stores.
 - **A schema that holds itself** (a tree of comments, through a getter) no longer overflows the stack when mogobase looks for its decimal fields.
 - **A filter in a live query's watch or on the WatermelonDB offline store takes NaN for NaN**, as MongoDB does, and a key held as undefined is no longer taken for another key that is missing.
