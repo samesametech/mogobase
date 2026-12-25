@@ -7,7 +7,7 @@ import { connectTestMongo, getTestMongoUri } from "../helpers/mongo"
 import DB from "@/db"
 import { MongoPaging } from "@/runtime/paging"
 import { defineModel } from "@/runtime/models"
-import { query, runQuery, v } from "@/server/handlers"
+import { mutation, query, runMutation, runQuery, v } from "@/server/handlers"
 
 const DB_NAME = "mogobase_test_paging"
 const ROWS = "paging_rows"
@@ -21,6 +21,10 @@ beforeAll(async () => {
   await DB.connect()
   ;({ client, db } = await connectTestMongo(DB_NAME))
   defineModel(PRICED, v.object({ name: v.string(), price: v.decimal128() }))
+  mutation("pagingPricedAdd", {
+    args: v.object({ prices: v.array(v.decimal128()) }),
+    handler: ({ prices }, ctx) => ctx.db.model(PRICED).insertMany(prices.map((price) => ({ name: "long", price }))),
+  })
   query("pagingPricedPage", {
     args: v.object({ limit: v.number(), next: v.string().optional() }),
     handler: (args, ctx) => MongoPaging.find(ctx.db.model(PRICED), { ...args, paginatedField: "price", sortAscending: true }),
@@ -250,6 +254,63 @@ describe("MongoPaging.find on a MongoDB collection", () => {
     }
     expect(pages).toEqual([["0.75", "9.50"], ["12.25", "55.00"], ["100.00"]])
   })
+
+  it("refuses a cursor of long decimals at once, which held the process up", async () => {
+    const long = JSON.stringify([Array.from({ length: 100 }, () => ({ $numberDecimal: `${"0".repeat(6990)}.5` })), "x"]).replaceAll("$", "\\u0024")
+    const began = performance.now()
+    await expect(MongoPaging.find(db.collection(ROWS), { limit: 2, paginatedField: "n", next: Buffer.from(long).toString("base64url") })).rejects.toThrow(/cursor/)
+    expect(performance.now() - began).toBeLessThan(1000)
+  }, 30_000)
+
+  // Made into text by EJSON.parse, a nest of lists held the process up. Unlike a time, that it was taken for its number shows it.
+  it.each([{ $numberInt: [["5"]] }, { $numberDouble: ["5"] }, { $numberDecimal: ["5"] }, { $binary: { base64: "", subType: ["0"] } }, { $binary: { base64: { length: 1, 0: ["5"] }, subType: "0" } }])(
+    "refuses a cursor with a list where a value belongs: %j",
+    async (value) => {
+      const next = Buffer.from(JSON.stringify([value, "x"])).toString("base64url")
+      await expect(MongoPaging.find(db.collection(ROWS), { limit: 2, paginatedField: "n", next })).rejects.toThrow(/unreadable cursor/)
+    }
+  )
+
+  it("goes on from a cursor whose value holds a list", async () => {
+    await db.collection(ROWS).insertMany([1, 2, 3].map((k) => ({ _id: new ObjectId(), n: { tags: ["a", k] } })))
+    const first: any = await MongoPaging.find(db.collection(ROWS), { limit: 1, paginatedField: "n" })
+    const second: any = await MongoPaging.find(db.collection(ROWS), { limit: 1, paginatedField: "n", next: first.next })
+    expect([first, second].map((page) => page.results[0].n.tags[1])).toEqual([3, 2])
+  })
+
+  it("refuses a list as a decimal in a handler's write, which was stored as its number", async () => {
+    mutation("pagingPricedAny", { args: v.object({ price: v.any() }), handler: ({ price }, ctx) => ctx.db.model(PRICED).insertOne({ name: "any", price }) })
+    await expect(runMutation("pagingPricedAny", { price: [["1"]] }, { db: DB })).rejects.toThrow(/Not a decimal/)
+    await runMutation("pagingPricedAny", { price: 2.5 }, { db: DB })
+    expect(await db.collection(PRICED).findOne({ name: "any" })).toMatchObject({ price: Decimal128.fromString("2.5") })
+  })
+
+  it("goes on from a cursor of any Decimal128, the longest spelling too", async () => {
+    const values = [`-${"9".repeat(34)}E+6111`, "-1.5", "0", `1.${"2".repeat(33)}E-6000`, "7.25"].map((text) => Decimal128.fromString(text))
+    await db.collection(ROWS).insertMany(values.map((n) => ({ _id: new ObjectId(), n })))
+    const seen: string[] = []
+    for (let next: any; ; ) {
+      const page: any = await MongoPaging.find(db.collection(ROWS), { limit: 1, paginatedField: "n", next })
+      seen.push(...page.results.map((row: any) => String(row.n)))
+      if (!page.hasNext) break
+      next = page.next
+    }
+    expect(seen.sort()).toEqual(values.map(String).sort())
+  })
+
+  it("calls a long decimal in a v.decimal128() field's cursor unreadable too", async () => {
+    const next = Buffer.from(JSON.stringify(["1".repeat(250), "x"])).toString("base64url")
+    await expect(runQuery("pagingPricedPage", { limit: 2, next }, { db: DB })).rejects.toThrow(/unreadable cursor/)
+  })
+
+  it("parses a handler's long decimals without holding the process up", async () => {
+    const add = (prices: string[]) => runMutation("pagingPricedAdd", { prices }, { db: DB })
+    const began = performance.now()
+    await add(Array.from({ length: 100 }, () => `${"0".repeat(6900)}1.5`))
+    expect(performance.now() - began).toBeLessThan(1000)
+    expect(await db.collection(PRICED).countDocuments({ price: Decimal128.fromString("1.5") })).toBe(100)
+    await expect(add(["1".repeat(250)])).rejects.toThrow(/Not a decimal/)
+  }, 30_000)
 
   it("refuses a cursor it cannot read", async () => {
     await db.collection(ROWS).insertMany(tied)

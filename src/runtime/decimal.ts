@@ -12,6 +12,7 @@
 // encodes string→Decimal128 on writes (schema-guided) and decodes
 // Decimal128→string on reads (schema-agnostic deep walk).
 
+import { nestsLists } from "./parseClientJson"
 import { z } from "zod/v4"
 
 // Stable cross-realm brand. `Symbol.for` so a schema branded in one module
@@ -88,6 +89,7 @@ function isDecimalValue(v: any): boolean {
 function makeDecimal(v: any, make: Make): any {
   if (v == null) return v
   if (isDecimalValue(v)) return v // idempotent
+  if (nestsLists(v)) throw new Error("Not a decimal: a list of lists")
   return make(typeof v === "string" ? v : String(v))
 }
 

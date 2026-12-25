@@ -1,4 +1,5 @@
 import { ObjectId } from "mongodb"
+import { nestsLists } from "@/runtime/parseClientJson"
 import { isPlainDocument } from "@/runtime/plainDocument"
 
 const processValue = (value: any) => {
@@ -35,8 +36,9 @@ const OPERATORS = new Map<string, (value: any) => any>([
   ["in", (v) => ({ $in: processValue(v) })],
   ["nin", (v) => ({ $nin: processValue(v) })],
   ["all", (v) => ({ $all: v })],
-  ["contains", (v) => ({ $regex: `.*${v}.*` })],
-  ["regex", (v) => ({ $regex: `${v}`, $options: "i" })],
+  // A list of lists stays one, for MongoDB to refuse: a client's takes long to spell out.
+  ["contains", (v) => ({ $regex: nestsLists(v) ? v : `.*${v}.*` })],
+  ["regex", (v) => ({ $regex: nestsLists(v) ? v : `${v}`, $options: "i" })],
 ])
 
 const isEmpty = (o: any) => Object.keys(o ?? {}).length === 0

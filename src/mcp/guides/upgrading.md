@@ -3,6 +3,14 @@
 What changes in each release, and how to find and fix (or adopt) each change in an app: every breaking change of
 a major, and the optional steps of a minor. Written to be followed step by step by the app's AI agent.
 
+## 4.4.0 → 4.4.1: a security fix, nothing to change
+
+`npm i mogobase@^4.4.1`, soon if clients can call a paginated query or write a `v.decimal128()` field: a request of very long decimals blocked the server for seconds. So did one nested thousands of levels deep, which any client of a live query or of sync can send.
+
+- What changed: a page cursor holding a decimal of over 50 characters is refused (mogobase makes none); a socket message, a request body or a cursor nested more than 200 levels is refused (MongoDB stores at most 180); a list of lists is no longer taken for the value within it (`[["1.5"]]` for a `v.decimal128()` field, a `_contains` filter, or a sync push's `updatedAt`), but refused or passed over; and writing a `v.decimal128()` text of over 200 characters, leading zeros not counted, throws `Not a decimal`. MongoDB keeps 34 digits, so such a text was nearly always refused already.
+- An `app/api/handlers/route.ts` or `app/api/sync/route.ts` that reads its body with `request.json()` (copied before `readJson`) has no such limit: use `const { body, refused } = await readJson(request)` and `if (refused) return refused`, from `mogobase/server`, as today's templates do. In the sync route give it the length a push may have, `readJson(request, 16 * 1024 * 1024)`: without one it takes 1 MiB.
+- Verify: `npm ls mogobase` says 4.4.1, and a paginated list still loads its second page.
+
 ## 4.3.0 → 4.4.0: MongoPaging pages a MongoDB collection; the MongoDB driver
 
 `npm i mogobase@^4.4.0`. One optional step (A1), a security step for an app on `mongodb+srv://` (D1), and two checks: B1 for a handler that already gave `mogobase/runtime`'s `MongoPaging` a MongoDB collection, B2 for a list sorted case-insensitively at the client's request. mogobase does not install the MongoDB driver: the app does (`mongodb`, a peer dependency, 6.0 or newer), so the driver's security fixes are the app's to take. GHSA-77w5-j825-v4qm (driver 6.11 to 6.21) concerns only an app that sets `timeoutMS`; mogobase never does.

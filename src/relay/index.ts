@@ -277,12 +277,7 @@ function serveTab(
       return send(withRid({ type: "Unsubscribed" }, msg))
     }
     const rid = readRid(msg.rid)
-    let body: string
-    try {
-      body = JSON.stringify({ ...msg, rid: undefined }) // throws on one nested too deep
-    } catch {
-      return send(withRid({ success: false, error: "Invalid message" }, msg))
-    }
+    const body = JSON.stringify({ ...msg, rid: undefined })
     const held = subs.get(key)
     if (directionOf(msg.type)) {
       // An ended one is not asked again after a reconnect: if its owner went before it answered, nothing would.

@@ -139,6 +139,11 @@ numeric comparison/aggregation correct: `amount_gt`, `$gte`, `$sum`, `$avg`,
 and cross-numeric-type matches all work, with none of the lexicographic
 string-ordering surprises you get from stringified amounts. Validation accepts
 `-?\d+(\.\d+)?`; pass a number and it is coerced via `String(n)` on write.
+MongoDB keeps 34 digits: the write of a longer number throws, and so does that
+of any text over 200 characters after its leading zeros (`Not a decimal`, 4.4.1).
+To refuse a long text as `Invalid args` instead, write `v.decimal128().max(40)`
+in the handler's args (35 to 40 digits still get the driver's error); not in the
+model, where a field with `.max()` is kept as text.
 Models with no `decimal128` field pay zero codec overhead.
 
 ## Indexes

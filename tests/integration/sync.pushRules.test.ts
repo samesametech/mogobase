@@ -8,7 +8,7 @@ import DB from "@/db"
 import { defineModel } from "@/runtime/models"
 import { attachMogobaseWebSocket } from "@/server/attachWs"
 import app, { setHonoSyncPolicy } from "@/server/hono"
-import { pushChanges, type SyncPolicy } from "@/server/sync"
+import { pullChanges, pushChanges, type SyncPolicy } from "@/server/sync"
 
 const LISTED = "pushrules_listed" // with clientFields
 const WHOLE = "pushrules_whole" // without
@@ -100,6 +100,38 @@ describe("a push's conflicts show what a pull would", () => {
   it("a caller of pushChanges with no filter gets the client's fields alone", async () => {
     const { conflicts } = await pushChanges({ model: LISTED, rows: [stale("own")] as any })
     expect(Object.keys(conflicts[0]).sort()).toEqual(["_deleted", "_id", "createdAt", "deletedAt", "title", "updatedAt", "userId"])
+  })
+})
+
+it("a row deleted by a mark that is no time is still deleted", async () => {
+  await col(WHOLE).insertOne({ _id: "gone" as any, createdAt: 1, updatedAt: 2, deletedAt: true } as any)
+  expect((await pullChanges({ model: WHOLE, checkpoint: null })).documents).toMatchObject([{ _id: "gone", _deleted: true }])
+})
+
+it("a model that is no name is refused, and the policy not asked", async () => {
+  const policy = vi.fn(() => ({ allow: true }))
+  setHonoSyncPolicy(policy)
+  for (const action of ["pull", "push"]) {
+    const res = await app.request(`/api/sync?action=${action}`, { method: "POST", body: JSON.stringify({ model: [WHOLE], rows: [] }), headers: { "content-type": "application/json" } })
+    expect(res.status).toBe(403)
+  }
+  expect(policy).not.toHaveBeenCalled()
+  await expect(pullChanges({ model: [WHOLE] as any, checkpoint: null })).rejects.toThrow("A model's name is a string")
+})
+
+// Made into text for a date or a number, a nest of lists held the process up. Unlike a time, that it was read shows it.
+describe("a list of lists is no time and no number", () => {
+  it.each(["updatedAt", "createdAt"])("as the %s of a push", async (stamp) => {
+    await col(WHOLE).insertOne({ _id: "r" as any, title: "server", createdAt: 1, updatedAt: 5000, deletedAt: null })
+    const later = { _id: "r", title: "x", [stamp]: [["2999-01-01"]] }
+    for (const args of [[later], [{ _id: "r", title: "x" }, { assumed: later }]] as const) expect((await push(WHOLE, ...args)).conflicts).toHaveLength(1)
+    expect((await push(WHOLE, { ...later, [stamp]: "2999-01-01" })).conflicts).toHaveLength(0)
+  })
+
+  it("as the batchSize of a pull", async () => {
+    await col(WHOLE).insertMany([1, 2, 3].map((n) => ({ _id: `r${n}` as any, createdAt: 1, updatedAt: n, deletedAt: null })))
+    const pulled = async (batchSize: any) => (await pullChanges({ model: WHOLE, checkpoint: null, batchSize })).documents.length
+    expect([await pulled([["1"]]), await pulled("1"), await pulled(1)]).toEqual([3, 1, 1])
   })
 })
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.4.1
+
+### Security
+
+- **Very long decimals no longer hold the server up.** The driver's Decimal128 parser takes time by the square of a text's length. A page cursor under 1 MB made of such texts, which any client may send to a paginated query, blocked the server for almost five seconds, and so did a list of them sent to a handler that writes a `v.decimal128()` field. A cursor with one is refused (`unreadable cursor`), and a write of a decimal of over 200 characters (leading zeros not counted) throws `Not a decimal`. Affects 4.4.0 (cursors) and every version with `v.decimal128()` (writes).
+- **Nor do deep nests of lists.** Made into text, as a sync push's timestamp, a pull's `batchSize` or a number in a cursor was, one message of up to 16 MB blocked the server for over 15 seconds. A list of lists is no longer taken for the value within it there, in a `v.decimal128()` write (it throws `Not a decimal`) or in a `_contains` / `_regex` filter (MongoDB refuses it). A socket message, a body read by `readJson` or a cursor nested more than 200 levels is refused; MongoDB itself stores at most 180.
+- **Nor does a decimal of very many zeros in a synced row hold up the browsers that pull it.** WatermelonDB's filters and sorts took seconds on one of 100,000.
+
+### Fixed
+
+- **Offline, a list paged by a field that holds a list or a plain object goes on to its next page**; it gave the first one again, without end.
+
 ## 4.4.0
 
 ### Added

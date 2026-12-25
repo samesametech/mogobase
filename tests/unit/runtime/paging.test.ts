@@ -121,4 +121,17 @@ describe("MongoPaging.find", () => {
     })
     expect(page.results.map((r: any) => r.meta.score)).toEqual([10, 20, 30])
   })
+
+  // Compared as text, a list of lists was spelled out at every comparison. Its order shows that it no longer is.
+  it("lists of lists are one value, the highest, in the order of their _id", async () => {
+    const col = makeCollection([{ _id: "1", n: [["b"]] }, { _id: "2", n: [["a"]] }, { _id: "3", n: "z" }, { _id: "4", n: ["y"] }])
+    const seen: string[] = []
+    for (let next: any; seen.length < 6; ) {
+      const page: any = await MongoPaging.find(col as any, { limit: 1, paginatedField: "n", sortAscending: true, next })
+      seen.push(...page.results.map((r: any) => r._id))
+      if (!page.hasNext) break
+      next = page.next
+    }
+    expect(seen).toEqual(["4", "3", "1", "2"])
+  })
 })

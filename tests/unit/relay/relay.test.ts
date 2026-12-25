@@ -490,11 +490,8 @@ describe("relay: refusals and outages", () => {
   it("a name that makes no text is one no owner has", async () => {
     const { url } = await relay({})
     const tab = await browser(url)
-    for (const [sid, name] of ['{"toString":1}', deep].entries()) {
-      tab.ws.send(`{"type":"query","sid":${sid},"name":${name}}`)
-      expect(await tab.waitFor((m) => m.sid === sid)).toMatchObject({ success: false })
-    }
-    expect(tab.inbox[0]).toMatchObject({ type: "QueryResult", error: "Query [object Object] not found", ended: true })
+    tab.ws.send('{"type":"query","sid":1,"name":{"toString":1}}')
+    expect(await tab.waitFor((m) => m.sid === 1)).toMatchObject({ type: "QueryResult", error: "Query [object Object] not found", ended: true })
   })
 
   it("a message nested too deep to be passed on is refused, and takes nothing down when its owner is there", async () => {
@@ -503,7 +500,7 @@ describe("relay: refusals and outages", () => {
     const tab = await browser(url)
     const send = (type: string, sid: number) => tab.ws.send(`{"type":"${type}","name":"a.one","sid":${sid},"rid":1,"args":${deep}}`)
     send("query", 1) // before its owner is connected
-    expect(await tab.waitFor((m) => m.sid === 1)).toEqual({ success: false, error: "Invalid message", sid: 1, rid: 1 })
+    expect(await tab.waitFor((m) => m.sid === 1)).toEqual({ type: "QueryResult", success: false, error: "Message nested more than 200 levels", sid: 1, rid: 1 })
     tab.send({ type: "paginated-query", name: "a.one", sid: 2, rid: 2 })
     await vi.waitFor(() => expect(got(a)).toHaveLength(1))
     for (const type of ["paginated-query", "paginated-query-load-next"]) send(type, 2) // and once it is

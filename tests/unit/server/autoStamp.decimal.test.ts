@@ -3,6 +3,7 @@
 // string→Decimal128 on writes, schema-agnostic Decimal128→string on reads.
 import { describe, it, expect, beforeAll } from "vitest"
 import { Decimal128 } from "mongodb"
+import { toDecimal128 } from "@/db/decimal"
 import { wrapDbWithAutoStamp } from "@/server/autoStamp"
 import { defineModel } from "@/runtime/models"
 import { v } from "@/server/handlers"
@@ -15,7 +16,14 @@ import { v } from "@/server/handlers"
 beforeAll(() => {
   const g = globalThis as unknown as Record<string, { makeDecimal?: (s: string) => unknown }>
   if (!g.__mogobase_db__) g.__mogobase_db__ = {}
-  g.__mogobase_db__.makeDecimal = (s: string) => Decimal128.fromString(s)
+  g.__mogobase_db__.makeDecimal = toDecimal128
+})
+
+it("toDecimal128 keeps the value and its sign, and takes 200 characters after the leading zeros", () => {
+  const same = { "-007.5": "-7.5", "000": "0", "-0": "-0", "0.05": "0.05", "00.10": "0.10", [`${"0".repeat(3000)}12`]: "12" }
+  for (const [text, value] of Object.entries(same)) expect(toDecimal128(text).toString()).toBe(value)
+  expect(toDecimal128(`0.${"0".repeat(197)}1`).toString()).toBe("1E-198")
+  expect(() => toDecimal128(`0.${"0".repeat(198)}1`)).toThrow("Not a decimal: 201 characters")
 })
 
 function isDec(x: any): boolean {

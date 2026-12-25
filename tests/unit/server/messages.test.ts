@@ -49,6 +49,25 @@ describe("handleMessage", () => {
   })
 })
 
+// Without its type and model, a client's sync waited for the answer for good.
+it("handleMessage answers a message nested too deep as what it is", async () => {
+  const { t, sent, handled } = transport()
+  const deep = `${"[".repeat(300)}${"]".repeat(300)}`
+  for (const type of ["sync-push", "sync-pull"]) await handleMessage(`{"type":"${type}","model":"m","rows":${deep}}`, t)
+  await handleMessage(`{"type":"sync-push","model":${deep}}`, t)
+  await handleMessage(`{"type":"query","name":"q","sid":1,"rid":2,"args":${deep}}`, t)
+  await handleMessage(`{"type":${deep}}`, t)
+  const refused = { success: false, error: "Message nested more than 200 levels" }
+  expect(sent).toEqual([
+    { type: "SyncPushResult", model: "m", conflicts: [], ...refused },
+    { type: "SyncPullResult", model: "m", documents: [], checkpoint: null, ...refused },
+    { type: "SyncPushResult", model: undefined, conflicts: [], ...refused },
+    { type: "QueryResult", sid: 1, rid: 2, ...refused },
+    refused,
+  ])
+  expect(handled).toEqual([])
+})
+
 describe("handleMessage: a sync subscription", () => {
   it("keeps nothing of the message that asked for it, which may be long", async () => {
     defineModel("messages_synced", undefined, { sync: true })
@@ -129,9 +148,8 @@ describe("handleMessage: review round F13", () => {
 describe("handleMessage: a type that makes no text", () => {
   it("is an unknown one too", async () => {
     const { t, sent } = transport()
-    const deep = "[".repeat(32_000) + "]".repeat(32_000)
-    for (const type of ['"x"', "5", "null", '{"toString":1}', deep]) await handleMessage(`{"type":${type}}`, t)
-    expect(sent.map((m) => m.error)).toEqual(["x", "5", "null", "[object Object]", "[object Object]"].map((text) => `Unknown type: ${text}`))
+    for (const type of ['"x"', "5", "null", '{"toString":1}']) await handleMessage(`{"type":${type}}`, t)
+    expect(sent.map((m) => m.error)).toEqual(["x", "5", "null", "[object Object]"].map((text) => `Unknown type: ${text}`))
   })
 })
 

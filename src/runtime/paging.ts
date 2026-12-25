@@ -3,6 +3,7 @@
 
 import { compareDecimalStrings, getPath } from "./filterMatcher"
 import { decimal128Paths, isDecimalString } from "./decimal"
+import { nestsLists, parseClientJson } from "./parseClientJson"
 import { getModelZodSchema } from "./models"
 
 export type PagingParams = {
@@ -63,7 +64,7 @@ function encodeCursor(v: any): string {
 }
 
 function decodeCursor(s: string): any {
-  return JSON.parse(urlSafeBase64Decode(s))
+  return parseClientJson(urlSafeBase64Decode(s))
 }
 
 function valueOf(doc: any, path: string): any {
@@ -78,7 +79,9 @@ function compareValues(a: any, b: any): number {
   if (a == null) return -1
   if (b == null) return 1
   if (typeof a === "number" && typeof b === "number") return a < b ? -1 : 1
-  return String(a) < String(b) ? -1 : 1
+  if (nestsLists(a) || nestsLists(b)) return Number(nestsLists(a)) - Number(nestsLists(b))
+  const [x, y] = [String(a), String(b)]
+  return x === y ? 0 : x < y ? -1 : 1
 }
 
 function makeCursor(doc: any, paginatedField: string, sortCaseInsensitive?: boolean): string {
@@ -199,11 +202,25 @@ const pageLimit = (limit: unknown): number =>
 
 const unreadable = () => new Error("[mogobase] MongoPaging.find: unreadable cursor")
 
+// The driver's parser takes time by the square of a decimal's length, and MongoDB spells none longer than this.
+const MAX_DECIMAL_TEXT = 50
+/** Refuses what EJSON.parse would work long on: a long decimal, and a list within a `$…` value, which it makes into text. */
+function refuseSlow(value: any, within = false): void {
+  if (!value || typeof value !== "object") return
+  if (within && Array.isArray(value)) throw unreadable()
+  for (const key of Object.keys(value)) {
+    if (key === "$numberDecimal" && value[key]?.length > MAX_DECIMAL_TEXT) throw unreadable()
+    refuseSlow(value[key], within || key.startsWith("$"))
+  }
+}
+
 function readToken(token: unknown, field: string, ejson: Ejson): any {
   if (typeof token !== "string") throw unreadable()
   let value: any
   try {
-    value = ejson.parse(urlSafeBase64Decode(token))
+    const text = urlSafeBase64Decode(token)
+    refuseSlow(parseClientJson(text))
+    value = ejson.parse(text)
   } catch {
     throw unreadable()
   }
@@ -227,7 +244,12 @@ function storedValue(col: MongoCollection, field: string, value: unknown): unkno
   const make = serverGlobal()?.makeDecimal
   if (!make || !isDecimalString(value)) return value
   const schema = getModelZodSchema(col.collectionName)
-  return schema && decimal128Paths(schema).includes(field) ? make(value) : value
+  if (!schema || !decimal128Paths(schema).includes(field)) return value
+  try {
+    return make(value)
+  } catch {
+    throw unreadable()
+  }
 }
 
 /** The projection to ask for, which keeps what a cursor reads; the paths to take off again; where the value is. */

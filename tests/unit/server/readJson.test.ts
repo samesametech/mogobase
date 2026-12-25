@@ -35,6 +35,14 @@ describe("readJson: a POST's body, or the answer that refuses it", () => {
     expect(await readJson(post(JSON.stringify({ x: "y" }), JSON_TYPE), 100)).toEqual({ body: { x: "y" } })
   })
 
+  it("a nest far deeper than MongoDB stores is 400, and brackets within a text are none", async () => {
+    const nest = (depth: number) => `{"x":${"[".repeat(depth)}${"]".repeat(depth)}}`
+    expect((await readJson(post(nest(300), JSON_TYPE))).refused?.status).toBe(400)
+    expect((await readJson(post(nest(180), JSON_TYPE))).refused).toBeUndefined()
+    const text = { x: `"\\${"[".repeat(300)}`, y: [[1], [2]] }
+    expect(await readJson(post(JSON.stringify(text), JSON_TYPE))).toEqual({ body: text })
+  })
+
   it("no JSON, or JSON that is not an object, is 400", async () => {
     for (const body of ["", "{", "null", "1", '"a"']) expect((await readJson(post(body, JSON_TYPE))).refused?.status, body).toBe(400)
   })

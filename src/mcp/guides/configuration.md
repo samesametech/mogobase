@@ -131,6 +131,9 @@ No remote live queries here: neither `authorize` nor the relay.
 | Index build retries after a cluster failure | 15 s, 30 s, 1 min, 2 min, 4 min, each ±25% |
 | `indexReport` listings in parallel | 8 |
 | `rid` / `sid` | a string of at most 200 / 64 characters, or a finite number |
+| A decimal that is written (4.4.1) | 34 digits (the driver's error: `… is not a valid Decimal128 string`), in a text of at most 200 characters after its leading zeros (`Not a decimal`) |
+| Nesting of a client's JSON (4.4.1) | 200 levels (MongoDB stores at most 180); else `Message nested more than 200 levels` on a socket, `Invalid JSON` over HTTP |
+| A decimal in a page cursor (4.4.1) | 50 characters; else `unreadable cursor` |
 
 ## Choosing values for a project
 

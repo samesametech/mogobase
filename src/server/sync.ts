@@ -36,6 +36,7 @@ import { copyHeaders } from "./headers"
 import type { Collection, Document } from "mongodb"
 
 import DB from "@/db"
+import { nestsLists } from "@/runtime/parseClientJson"
 import { createStreamHub, onChangeOrResync, type StreamHub } from "./streamHub"
 import { prefixFilterWithFullDocument, routeWatchInput } from "./watchInput"
 import { backoffDelay, STABLE_LIFE_MS } from "@/runtime/backoff"
@@ -172,6 +173,7 @@ export async function evaluateSyncPolicy(
   model: string,
   headers: unknown
 ): Promise<SyncPolicyDecision> {
+  if (typeof model !== "string") return { allow: false } // a client's: no name to ask about, and a list takes long to spell out
   if (!policy) {
     if (!warnedNoPolicy && isSyncEnabled(model)) {
       warnedNoPolicy = true
@@ -381,14 +383,14 @@ function pickEffectiveTimestamp(doc: any): number {
   const updated = numberOf(doc?.updatedAt)
   if (updated !== undefined) return updated
   if (doc?.updatedAt instanceof Date) return doc.updatedAt.getTime()
-  if (doc?.updatedAt) {
+  if (doc?.updatedAt && !nestsLists(doc.updatedAt)) {
     const d = new Date(doc.updatedAt)
     if (!isNaN(d.getTime())) return d.getTime()
   }
   const created = numberOf(doc?.createdAt)
   if (created !== undefined) return created
   if (doc?.createdAt instanceof Date) return doc.createdAt.getTime()
-  if (doc?.createdAt) {
+  if (doc?.createdAt && !nestsLists(doc.createdAt)) {
     const d = new Date(doc.createdAt)
     if (!isNaN(d.getTime())) return d.getTime()
   }
@@ -396,7 +398,7 @@ function pickEffectiveTimestamp(doc: any): number {
 }
 
 function toMs(d: Date | string | number | null | undefined): number | null {
-  if (d == null) return null
+  if (d == null || nestsLists(d)) return null
   if (typeof d === "number") return isNaN(d) ? null : d
   if (d instanceof Date) return d.getTime()
   const parsed = new Date(d)
@@ -423,6 +425,7 @@ function toSyncDoc(doc: any): SyncDoc {
 export class SyncRefusedError extends Error {}
 
 export function requireSyncEnabled(model: string): void {
+  if (typeof model !== "string") throw new SyncRefusedError("A model's name is a string")
   if (isTimeseries(model)) {
     throw new SyncRefusedError(
       `Model "${model}" is a time-series collection. Sync is not supported on time-series models — they have restricted update semantics and cannot carry soft-delete tombstones.`
@@ -479,7 +482,7 @@ export async function pullChanges(args: SyncPullOptions): Promise<{
   // From the client (a sync-pull frame, an HTTP body): a whole number from 1 to 1000. "all" was NaN
   // — slice(0, NaN) answered nothing, for ever — and 50.5 never equalled a batch's length, so a
   // group was never completed.
-  const asked = Math.floor(Number(args.batchSize ?? 200))
+  const asked = nestsLists(args.batchSize) ? NaN : Math.floor(Number(args.batchSize ?? 200))
   const batchSize = Number.isFinite(asked) ? Math.max(1, Math.min(asked, 1000)) : 200
 
   await DB.connect()

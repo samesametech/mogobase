@@ -1,3 +1,5 @@
+import { parseClientJson } from "@/runtime/parseClientJson"
+
 const refuse = (status: number, why: string) => ({ refused: new Response(why, { status }) })
 
 /** A POST's JSON, or the answer that refuses it: for the routes a browser's cookies reach. */
@@ -18,7 +20,7 @@ export async function readJson(request: Request, maxBytes = 1024 * 1024): Promis
     parts.push(part.value)
   }
   try {
-    const body = JSON.parse(new TextDecoder().decode(Buffer.concat(parts)))
+    const body = parseClientJson(new TextDecoder().decode(Buffer.concat(parts)))
     if (body && typeof body === "object") return { body }
   } catch {}
   return refuse(400, "Invalid JSON")

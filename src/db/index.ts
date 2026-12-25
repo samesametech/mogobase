@@ -1,5 +1,6 @@
 import { headerView } from "@/server/headers"
-import { BSON, Collection, CreateIndexesOptions, Db, Decimal128, IndexDescription, MongoClient, ObjectId } from "mongodb"
+import { BSON, Collection, CreateIndexesOptions, Db, IndexDescription, MongoClient, ObjectId } from "mongodb"
+import { toDecimal128 } from "./decimal"
 import DataLoader from "dataloader"
 import buildMongoFilters from "./buildMongoFilters"
 import {
@@ -29,7 +30,7 @@ if (!dbGlobal[DB_GLOBAL_KEY]) dbGlobal[DB_GLOBAL_KEY] = {}
 // reads this instead of `import { Decimal128 } from "mongodb"` — a static
 // import there would drag mongodb's client-side-encryption (require
 // "child_process") into the client bundle via handlers.ts → mogobase/runtime.
-dbGlobal[DB_GLOBAL_KEY].makeDecimal = (s: string) => Decimal128.fromString(s)
+dbGlobal[DB_GLOBAL_KEY].makeDecimal = toDecimal128
 // MongoPaging's cursors, read with this driver's bson: another copy's ObjectId fails its version check.
 dbGlobal[DB_GLOBAL_KEY].EJSON = BSON.EJSON
 

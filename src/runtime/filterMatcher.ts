@@ -13,6 +13,7 @@
 // path or surface a clear error.
 
 import { isDecimalString } from "./decimal"
+import { nestsLists } from "./parseClientJson"
 import { isPlainDocument } from "./plainDocument"
 
 export type MongoFilter = Record<string, any>
@@ -282,6 +283,7 @@ function relates(val: any, target: any, op: "$gt" | "$gte" | "$lt" | "$lte", loo
   const order = (loose ? compareDecimalString(val, target) : undefined) ?? orderWithin(val, target)
   if (order === null) return false
   if (order === undefined) {
+    if (nestsLists(val) || nestsLists(target)) return false
     // Two values of one type that are not a BSON number: JavaScript's comparison, as before.
     if (op === "$gt") return val > target
     if (op === "$gte") return val >= target
@@ -379,9 +381,11 @@ function decimalParts(text: string): { sign: number; digits: string; exp: number
   let digits = (m[2] + frac).replace(/^0+/, "")
   let exp = Number(m[4] ?? 0) - frac.length
   if (!digits) return { sign: 0, digits: "", exp: 0 }
-  const trimmed = digits.replace(/0+$/, "")
-  exp += digits.length - trimmed.length
-  digits = trimmed
+  // Not /0+$/: on a long run of zeros within the number it takes the square of the run's length.
+  let end = digits.length
+  while (digits[end - 1] === "0") end--
+  exp += digits.length - end
+  digits = digits.slice(0, end)
   return { sign: m[1] === "-" ? -1 : 1, digits, exp }
 }
 

@@ -1,6 +1,7 @@
 // Which message goes where: the WebSocket protocol's routing, for both transports (messages.ts) and the relay.
 // Nothing imported here reaches the database: the relay runs in an app that has none.
 import { asText } from "@/runtime/asText"
+import { MAX_DEPTH, tooDeep } from "@/runtime/parseClientJson"
 import { answerTypeOf, withRid } from "./liveQuery"
 
 export type MessageRoutes = {
@@ -24,6 +25,7 @@ export async function routeMessage(raw: string, r: MessageRoutes): Promise<void>
     return r.send({ success: false, error: "Invalid JSON" })
   }
   if (!data || typeof data !== "object") return r.send({ success: false, error: "Invalid message" })
+  if (tooDeep(raw)) return r.send(tooDeepFrame(data))
   const { type, name } = data
 
   if (type === "paginated-query-load-next" || type === "paginated-query-load-previous" || type === "unsubscribe") return r.live(data)
@@ -56,6 +58,16 @@ export function mutationRefusedFrame(msg: unknown): Record<string, unknown> {
     },
     msg
   )
+}
+
+/** The answer to a message nested too deep, as its type's: a sync engine waits for the one of its type and model. */
+function tooDeepFrame({ type, model, rid, sid }: any): Record<string, unknown> {
+  const error = `Message nested more than ${MAX_DEPTH} levels`
+  const named = { model: typeof model === "string" ? model : undefined }
+  if (type === "sync-pull") return pullFailedFrame(named, error)
+  if (type === "sync-push") return pushFailedFrame(named, error)
+  const live = type === "query" || type === "paginated-query"
+  return withRid({ ...(live ? { type: answerTypeOf(type) } : {}), success: false, error }, { rid, sid })
 }
 
 /** The answer to a message of a type the transport does not know, on both transports. */

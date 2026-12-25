@@ -110,6 +110,7 @@ Sync is per socket, not per `sid`: a new `sync-subscribe` replaces the socket's 
 | `SyncPullResult` | `{ type, model, documents, checkpoint }` · `{ type, model, success: false, error, documents: [], checkpoint }` | The answer to `sync-pull` (`"Forbidden"` when the policy refuses). |
 | `SyncPushResult` | `{ type, model, conflicts }` · `{ type, model, success: false, error, conflicts: [] }` | The answer to `sync-push`. |
 | error | `{ success: false, error, sid?, rid? }` | No `type`: `"Invalid JSON"`, `"Invalid message"`, `"Name is required"`, `"Unknown type: …"`. |
+| too deep | `{ type?, success: false, error, sid?, rid? }`, `error: "Message nested more than 200 levels"` | Since 4.4.1. With the type of the answer to a `query`, `paginated-query`, `sync-pull` or `sync-push` (these two also `model`), none for another message. A subscription the `sid` had goes on. MongoDB stores at most 180 levels. |
 
 Refusals carry the `sid` and `rid` of the message they answer: an unusable `sid` (`"Invalid sid: …"`, no `sid` echoed), the subscription limit (`"Too many subscriptions on this socket (at most N): unsubscribe one first"`, on the frame type the request would have got).
 

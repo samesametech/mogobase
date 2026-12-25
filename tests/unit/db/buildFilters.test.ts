@@ -34,6 +34,16 @@ describe("buildFilters: every condition holds", () => {
     expect(buildFilters({ amount_gte: 10, amount_lt: 50 })).toEqual({ amount: { $gte: 10, $lt: 50 }, deletedAt: null })
   })
 
+  it("a list of lists is no pattern: MongoDB refuses it", () => {
+    expect(buildFilters({ a_contains: [["x"]], b_regex: [["x"]], c_contains: ["x"], d_contains: [] })).toEqual({
+      a: { $regex: [["x"]] },
+      b: { $regex: [["x"]], $options: "i" },
+      c: { $regex: ".*x.*" },
+      d: { $regex: ".*.*" },
+      deletedAt: null,
+    })
+  })
+
   it("a pattern keeps its own options", () => {
     expect(buildFilters({ name_contains: "# secret", name: { $options: "x" } })).toEqual({
       name: { $regex: ".*# secret.*" },

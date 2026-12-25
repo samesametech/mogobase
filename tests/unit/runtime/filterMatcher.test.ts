@@ -55,6 +55,19 @@ describe("matches: comparison operators", () => {
   })
 })
 
+it("does not compare a list of lists as text", () => {
+  expect(matches({ n: "5" }, { n: { $gt: [["1"]] } })).toBe(false)
+  expect(matches({ n: [[["5"]]] }, { n: { $gt: "1" } })).toBe(false)
+  expect(matches({ n: ["5"] }, { n: { $gt: "1" } })).toBe(true)
+})
+
+it("compares a decimal of many zeros at once", () => {
+  const began = performance.now()
+  expect(matches({ n: `1${"0".repeat(200_000)}1` }, { n: { $gt: 10 } }, { numericStrings: new Set(["n"]) })).toBe(true)
+  expect(performance.now() - began).toBeLessThan(1000)
+  expect(matches({ n: "1200.500" }, { n: 1200.5 }, { numericStrings: new Set(["n"]) })).toBe(true)
+})
+
 describe("matches: logical operators", () => {
   it("supports $and", () => {
     const f = { $and: [{ a: 1 }, { b: 2 }] }
