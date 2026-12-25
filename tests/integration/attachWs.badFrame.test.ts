@@ -18,7 +18,7 @@ beforeAll(async () => {
   await DB.connect()
   server = http.createServer()
   wss = attachMogobaseWebSocket(server)
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -34,9 +34,9 @@ describe("attachWs: a malformed frame", () => {
     process.removeAllListeners("uncaughtException")
     process.on("uncaughtException", (err) => void uncaught.push(err))
     try {
-      const bystander = createWsClient(`ws://localhost:${port}/ws`)
+      const bystander = createWsClient(`ws://127.0.0.1:${port}/ws`)
       await bystander.open()
-      const raw = net.connect(port, "localhost")
+      const raw = net.connect(port, "127.0.0.1")
       raw.on("error", () => {})
       raw.write(
         "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +

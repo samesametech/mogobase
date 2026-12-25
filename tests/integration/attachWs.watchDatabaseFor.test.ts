@@ -61,7 +61,7 @@ beforeAll(async () => {
     refetchDebounceMs: 100,
     watchDatabaseFor: (model) => (model === SHARED ? MAIN : null),
   })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -83,7 +83,7 @@ const results = (c: { inbox: any[] }) => c.inbox.filter((m) => m.type === "Query
 const settle = () => new Promise((r) => setTimeout(r, 500))
 
 async function subscribed(name: string, args: any = {}) {
-  const tenant = createWsClient(`ws://localhost:${port}/ws`, { "x-tenant": "yes" })
+  const tenant = createWsClient(`ws://127.0.0.1:${port}/ws`, { "x-tenant": "yes" })
   await tenant.open()
   tenant.send({ type: "query", name, args })
   await tenant.waitFor((m) => m.type === "QueryResult")

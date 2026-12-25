@@ -20,12 +20,12 @@ let stops: (() => Promise<void>)[] = []
 async function attach(options: AttachMogobaseOptions = {}) {
   const server = http.createServer()
   const wss = attachMogobaseWebSocket(server, "/ws", options)
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   stops.push(async () => {
     await wss.stop()
     await new Promise<void>((res) => server.close(() => res()))
   })
-  const client = createWsClient(`ws://localhost:${(server.address() as AddressInfo).port}/ws`)
+  const client = createWsClient(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`)
   client.ws.on("error", () => {})
   const closed = new Promise<number>((res) => client.ws.once("close", (code: number) => res(code)))
   await client.open()

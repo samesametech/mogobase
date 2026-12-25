@@ -35,13 +35,13 @@ async function owner(port?: number): Promise<Owner> {
 async function relay(owners: Record<string, RelayOwner>, options: Partial<RelayOptions> = {}) {
   const server = http.createServer()
   const wss = attachMogobaseRelay(server, "/ws", { accept: () => (name) => owners[name.split(".")[0]], ...options })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   const stop = async () => {
     await wss.stop()
     await new Promise<void>((res) => server.close(() => res()))
   }
   cleanups.push(stop)
-  return { server, wss, stop, url: `ws://localhost:${(server.address() as AddressInfo).port}/ws` }
+  return { server, wss, stop, url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws` }
 }
 
 async function browser(url: string, headers?: Record<string, string>) {

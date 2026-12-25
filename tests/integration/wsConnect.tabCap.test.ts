@@ -26,8 +26,8 @@ beforeAll(async () => {
       if (m.type === "query" && m.args?.n === 2) triesOfTwo++
     })
   )
-  await new Promise<void>((res) => server.listen(0, res))
-  process.env.MOGOBASE_URL = `http://localhost:${(server.address() as AddressInfo).port}`
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
+  process.env.MOGOBASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 })
 
 afterAll(async () => {

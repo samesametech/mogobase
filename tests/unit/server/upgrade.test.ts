@@ -14,14 +14,14 @@ describe("an upgrade to a path nobody takes", () => {
     const server = http.createServer((_req, res) => res.end("ok"))
     const wss = new WebSocketServer({ noServer: true })
     const giveBack = takeUpgrades(server, "/ws", wss)
-    await new Promise<void>((res) => server.listen(0, res))
+    await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
     const { port } = server.address() as AddressInfo
     const sockets: net.Socket[] = []
     /** The answer to an upgrade request, once the server has sent it all; `then` gets the open connection. */
     const upgrade = (path: string, then?: (socket: net.Socket) => void) =>
       new Promise<string>((resolve) => {
         let got = ""
-        const socket = net.connect({ port, host: "localhost", allowHalfOpen: true }, () => {
+        const socket = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true }, () => {
           socket.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`)
           then?.(socket)
         })
@@ -51,7 +51,7 @@ describe("an upgrade to a path nobody takes", () => {
   it("does not take the process down when its client resets it", async () => {
     const s = await started()
     for (let i = 0; i < 20; i++) await s.upgrade("/other", (socket) => setTimeout(() => socket.resetAndDestroy(), i))
-    expect(await (await fetch(`http://localhost:${s.port}/`)).text()).toBe("ok") // and vitest fails a run with an uncaught error
+    expect(await (await fetch(`http://127.0.0.1:${s.port}/`)).text()).toBe("ok") // and vitest fails a run with an uncaught error
     await s.stop()
   })
 
@@ -84,10 +84,10 @@ describe("takeUpgrades", () => {
         const wss = new WebSocketServer({ noServer: true })
         return { wss, giveBack: takeUpgrades(server, path, wss) }
       })
-      await new Promise<void>((res) => server.listen(0, res))
+      await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
       const statusOf = (path: string) =>
         new Promise<number>((resolve) => {
-          const ws = new WebSocket(`ws://localhost:${(server.address() as AddressInfo).port}${path}`)
+          const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}${path}`)
           ws.on("error", () => {})
           ws.on("open", () => (resolve(101), ws.terminate()))
           ws.on("unexpected-response", (_req, res) => (resolve(res.statusCode!), ws.terminate()))
@@ -111,11 +111,11 @@ describe("allowOrigins: whose pages may open a socket", () => {
     const wss = new WebSocketServer({ noServer: true })
     allowOrigins("test", wss, allowed)
     takeUpgrades(server, "/ws", wss)
-    await new Promise<void>((res) => server.listen(0, res))
+    await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
     const { port } = server.address() as AddressInfo
     const opens = (origin?: string, host?: string) =>
       new Promise<boolean>((resolve) => {
-        const ws = new WebSocket(`ws://localhost:${port}/ws`, { headers: { ...(origin === undefined ? {} : { origin }), ...(host ? { host } : {}) } })
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { ...(origin === undefined ? {} : { origin }), ...(host ? { host } : {}) } })
         ws.on("open", () => (ws.terminate(), resolve(true)))
         ws.on("error", () => resolve(false))
       })
@@ -138,13 +138,13 @@ describe("allowOrigins: whose pages may open a socket", () => {
   it("same-origin: a page of the host it connects to", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {})
     const door = await doorOf("same-origin")
-    expect(await door.opens(`http://localhost:${door.port}`)).toBe(true)
+    expect(await door.opens(`http://127.0.0.1:${door.port}`)).toBe(true)
     expect(await door.opens("https://app.example.com", "app.example.com")).toBe(true)
     expect(await door.opens("https://app.example.com", "app.example.com:443")).toBe(true)
     expect(await door.opens(undefined)).toBe(true)
     expect(await door.opens("https://evil.example.com", "app.example.com")).toBe(false)
     expect(await door.opens("https://app.example.com", "app.example.com:8443")).toBe(false)
-    expect(await door.opens(`http://localhost:${door.port + 1}`)).toBe(false)
+    expect(await door.opens(`http://127.0.0.1:${door.port + 1}`)).toBe(false)
     expect(await door.opens("null")).toBe(false)
     await door.stop()
   })

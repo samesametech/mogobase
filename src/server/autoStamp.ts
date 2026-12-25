@@ -359,10 +359,10 @@ function stampCallerDoc(doc: any, own: any, stamped: any, insertedId: unknown): 
   if (ours._id && typeof ours._id === "object") writtenBackById.set(ours._id, ours)
 }
 
-function wrapCollectionWithAutoStamp(col: any, name?: string): any {
+function wrapCollectionWithAutoStamp(col: any, name?: string, checked = false): any {
   if (!col) return col
   const sync = name ? isSyncEnabled(name) : false
-  const validate = name ? isValidationEnabled(name) : false
+  const validate = name && !checked ? isValidationEnabled(name) : false
   // Timeseries collections cannot soft-delete (we never propagate tombstones
   // for them) and their `deletedAt` field would just bloat each measurement.
   // Inserts skip the `deletedAt:null` stamp and deletes pass through to
@@ -645,7 +645,8 @@ function spreadFrom(part: any, id: unknown): Record<string, unknown> | undefined
 // Marks a db this wrapper made, so wrapping it again returns it as it is.
 const WRAPPED = Symbol.for("mogobase.autoStamped")
 
-export function wrapDbWithAutoStamp(db: any): any {
+/** `checked`: the caller has held each write to its model's schema already, so `dbValidation` need not. */
+export function wrapDbWithAutoStamp(db: any, { checked = false } = {}): any {
   if (!db || typeof db.model !== "function") return db
   // Already wrapped — ctx.db or ctx.useDatabase(...) handed to a nested ctx.runMutation as its
   // `db`: wrapped again, every write was stamped, validated and Decimal128-encoded twice, and the
@@ -655,7 +656,7 @@ export function wrapDbWithAutoStamp(db: any): any {
     get(target, prop, receiver) {
       if (prop === WRAPPED) return true
       if (prop === "model") {
-        return (name: string) => wrapCollectionWithAutoStamp(target.model(name), name)
+        return (name: string) => wrapCollectionWithAutoStamp(target.model(name), name, checked)
       }
       return Reflect.get(target, prop, receiver)
     },

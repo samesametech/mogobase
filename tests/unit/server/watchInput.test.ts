@@ -318,6 +318,13 @@ describe("watchInput: review round F2", () => {
 describe("watchInput: review round F7", () => {
   // exprOnFullDocument walked BSON values as plain objects: an ObjectId in a sync policy's $expr
   // became { buffer: {…} } and a RegExp {}, so the stream's $match never matched.
+  it("leaves bytes and a Map in a sync $expr as they are", () => {
+    const [bytes, map] = [Buffer.from("ab"), new Map([["a", 1]])]
+    const out: any = prefixFilterWithFullDocument({ $expr: { $and: [{ $eq: ["$hash", bytes] }, { $eq: ["$m", map] }] } }, true)
+    expect(out.$expr.$and[0].$eq[1]).toBe(bytes)
+    expect(out.$expr.$and[1].$eq[1]).toBe(map)
+  })
+
   it("leaves ObjectId, RegExp, Decimal128 and Date values in a sync $expr as they are", async () => {
     const { ObjectId, Decimal128 } = await import("mongodb")
     const id = new ObjectId()

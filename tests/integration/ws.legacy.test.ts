@@ -69,7 +69,7 @@ beforeAll(async () => {
     },
   })
 
-  server = serve({ fetch: app.fetch, port: 0 })
+  server = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" })
   ws.injectWebSocket(server)
   await new Promise<void>((res) => (server.listening ? res() : server.once("listening", () => res())))
   port = (server.address() as AddressInfo).port
@@ -91,19 +91,19 @@ const settle = (ms = 400) => new Promise((r) => setTimeout(r, ms))
 describe("an upgrade to a path nobody takes", () => {
   it("does not take the process down when its client resets it", async () => {
     for (let i = 0; i < 20; i++) {
-      const socket = net.connect(port, "localhost", () => {
+      const socket = net.connect(port, "127.0.0.1", () => {
         socket.write("GET /zzz HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
         setTimeout(() => socket.resetAndDestroy(), i)
       })
       socket.on("error", () => {})
       await new Promise<void>((res) => socket.on("close", () => res()))
     }
-    expect((await fetch(`http://localhost:${port}/zzz`)).status).toBe(404) // and vitest fails a run with an uncaught error
+    expect((await fetch(`http://127.0.0.1:${port}/zzz`)).status).toBe(404) // and vitest fails a run with an uncaught error
   })
 
   it("is closed once answered, whatever its client does with its own end", async () => {
     let got = ""
-    const socket = net.connect({ port, host: "localhost", allowHalfOpen: true }, () => socket.write("GET /zzz HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"))
+    const socket = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true }, () => socket.write("GET /zzz HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"))
     socket.on("error", () => {})
     socket.on("data", (data) => (got += data))
     await new Promise<void>((res) => socket.on("end", () => res()))
@@ -114,7 +114,7 @@ describe("an upgrade to a path nobody takes", () => {
   })
 
   it("is closed when it is to no URL at all", async () => {
-    const socket = net.connect(port, "localhost", () => socket.write("GET // HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"))
+    const socket = net.connect(port, "127.0.0.1", () => socket.write("GET // HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"))
     socket.on("error", () => {})
     await new Promise<void>((res) => socket.on("close", () => res()))
   })
@@ -122,7 +122,7 @@ describe("an upgrade to a path nobody takes", () => {
 
 describe("legacy ws.ts transport", () => {
   it("re-registers a watch built from data the handler read", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "legacyTeamPosts", args: { team: "t1" } })
     await client.waitFor((m) => m.type === "QueryResult" && m.success)
@@ -138,7 +138,7 @@ describe("legacy ws.ts transport", () => {
 
   it("answers a paginated query and re-runs it on a change", async () => {
     await DB.model(POSTS).insertMany([{ _id: "a" as any }, { _id: "b" as any }])
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "paginated-query", name: "legacyPostsPaged", args: { paginationOpts: { limit: 5 } } })
     const first = await client.waitFor((m) => m.type === "PaginatedQueryResult" && m.success)
@@ -174,7 +174,7 @@ describe("legacy ws.ts: headers as attachWs passes them (review round 15)", () =
     ]) {
       DB.setRequestResolver(resolver)
       try {
-        const client = createWsClient(`ws://localhost:${port}/ws`, { "x-tenant": "legacy_header_tenant" })
+        const client = createWsClient(`ws://127.0.0.1:${port}/ws`, { "x-tenant": "legacy_header_tenant" })
         await client.open()
         client.send({ type: "query", name: "legacyHeaderShape", args: {} })
         expect((await client.waitFor((m) => m.type === "QueryResult")).data).toBe("legacy_header_tenant")
@@ -198,7 +198,7 @@ describe("legacy ws.ts: the request's database", () => {
     DB.setRequestResolver(({ headers }) => (typeof headers?.get === "function" ? headers.get("x-tenant") : headers?.["x-tenant"]) ?? null)
     try {
       await DB.useDatabase("legacy_tenant").db.collection("legacy_tenant_rows").deleteMany({})
-      const client = createWsClient(`ws://localhost:${port}/ws`, { "x-tenant": "legacy_tenant" })
+      const client = createWsClient(`ws://127.0.0.1:${port}/ws`, { "x-tenant": "legacy_tenant" })
       await client.open()
       client.send({ type: "query", name: "legacyTenantRows", args: {} })
       expect((await client.waitFor((m) => m.type === "QueryResult" && m.success)).data).toEqual([])
@@ -217,7 +217,7 @@ describe("legacy ws.ts transport: a model with one declared home (review round 3
     const { db, client: raw } = await connectTestMongo(HOME)
     await cleanCollections(db, [HOMED])
     await raw.close()
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "legacyHomed", args: {} })
     await client.waitFor((m) => m.type === "QueryResult" && m.success)
@@ -231,7 +231,7 @@ describe("legacy ws.ts transport: a model with one declared home (review round 3
 
 describe("legacy ws.ts transport: the same frames as attachWs (review round 3)", () => {
   it("refuses a mutation with the shared frame, rid echoed", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "mutation", name: "anything", args: {}, rid: "r9" })
     const frame = await client.waitFor((m) => m.type === "MutationResult")
@@ -243,7 +243,7 @@ describe("legacy ws.ts transport: the same frames as attachWs (review round 3)",
   it("a failed sync pull names the error by its message", async () => {
     ws.setSyncPolicy(() => ({ allow: true })) // without one, every pull is Forbidden before the model is looked at
     try {
-      const client = createWsClient(`ws://localhost:${port}/ws`)
+      const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
       await client.open()
       client.send({ type: "sync-pull", model: POSTS, checkpoint: null })
       const frame = await client.waitFor((m) => m.type === "SyncPullResult")
@@ -261,7 +261,7 @@ describe("legacy ws.ts transport: a watch that names its database (review round 
     const { db, client: raw } = await connectTestMongo(HOME)
     await cleanCollections(db, [POSTS])
     await raw.close()
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "legacyNamed", args: {} })
     await client.waitFor((m) => m.type === "QueryResult" && m.success)
@@ -275,7 +275,7 @@ describe("legacy ws.ts transport: a watch that names its database (review round 
 
 describe("legacy ws.ts transport: answers what attachWs answers (review round 5)", () => {
   it("an unknown message type gets an error frame, rid echoed", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "qeury", name: "x", rid: "u1" })
     const frame = await client.waitFor((m) => m.rid === "u1")
@@ -284,7 +284,7 @@ describe("legacy ws.ts transport: answers what attachWs answers (review round 5)
   })
 
   it("a message that is not JSON gets an error frame, and the socket stays usable", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.ws.send("{not json")
     expect(await client.waitFor((m) => m.error === "Invalid JSON")).toEqual({ success: false, error: "Invalid JSON" })
@@ -301,7 +301,7 @@ describe("legacy ws.ts transport: the sync policy's filter narrows sync-stream (
       const { db, client: raw } = await connectTestMongo("mogobase_test_integration")
       await cleanCollections(db, [SYNCED])
       await raw.close()
-      const client = createWsClient(`ws://localhost:${port}/ws`)
+      const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
       await client.open()
       client.send({ type: "sync-subscribe", models: [SYNCED] })
       await settle(600)
@@ -327,7 +327,7 @@ describe("legacy ws.ts transport: sync-subscribe asks the policy for every model
       return { allow: true }
     })
     try {
-      const client = createWsClient(`ws://localhost:${port}/ws`)
+      const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
       await client.open()
       client.send({ type: "sync-subscribe", models: [SYNCED, ...SYNCED_MORE] })
       await vi.waitFor(() => expect(starts).toHaveLength(3), { timeout: 2000 })
@@ -342,7 +342,7 @@ describe("legacy ws.ts transport: sync-subscribe asks the policy for every model
 describe("legacy ws.ts: many subscriptions on one socket (4.0.0)", () => {
   it("answers each sid with its own frames, and acks an unsubscribe", async () => {
     query("legacySid", { args: v.object({ n: v.number() }), handler: async ({ n }) => n * 10 })
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", sid: "one", name: "legacySid", args: { n: 1 } })
     client.send({ type: "query", sid: "two", name: "legacySid", args: { n: 2 } })

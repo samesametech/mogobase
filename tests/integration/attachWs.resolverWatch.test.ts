@@ -46,7 +46,7 @@ beforeAll(async () => {
 
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 100 })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -79,7 +79,7 @@ describe("attachWs: a watched query watches the database it read", () => {
     await DB.useDatabase(TENANT).model(MODEL).insertOne(row("t1", "u1"))
     await DB.model(MODEL).insertOne(row("m1", "u1"))
 
-    const tenant = createWsClient(`ws://localhost:${port}/ws`, { "x-tenant": "yes" })
+    const tenant = createWsClient(`ws://127.0.0.1:${port}/ws`, { "x-tenant": "yes" })
     await tenant.open()
     tenant.send({ type: "query", name: "listOrders", args: { userId: "u1" } })
     const first = await tenant.waitFor((m) => m.type === "QueryResult")
@@ -89,7 +89,7 @@ describe("attachWs: a watched query watches the database it read", () => {
   })
 
   it("refetches on a write to its OWN database", async () => {
-    const tenant = createWsClient(`ws://localhost:${port}/ws`, { "x-tenant": "yes" })
+    const tenant = createWsClient(`ws://127.0.0.1:${port}/ws`, { "x-tenant": "yes" })
     await tenant.open()
     tenant.send({ type: "query", name: "listOrders", args: { userId: "u1" } })
     await tenant.waitFor((m) => m.type === "QueryResult")
@@ -107,8 +107,8 @@ describe("attachWs: a watched query watches the database it read", () => {
   })
 
   it("does NOT refetch on a write to a database it is not reading", async () => {
-    const tenant = createWsClient(`ws://localhost:${port}/ws`, { "x-tenant": "yes" })
-    const main = createWsClient(`ws://localhost:${port}/ws`)
+    const tenant = createWsClient(`ws://127.0.0.1:${port}/ws`, { "x-tenant": "yes" })
+    const main = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await tenant.open()
     await main.open()
     tenant.send({ type: "query", name: "listOrders", args: { userId: "u1" } })

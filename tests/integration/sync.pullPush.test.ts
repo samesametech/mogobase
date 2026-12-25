@@ -27,7 +27,7 @@ beforeEach(async () => {
 describe("pullChanges", () => {
   it("returns docs newer than checkpoint and advances checkpoint", async () => {
     const col = DB.model("things_pullpush")
-    const t0 = Date.now()
+    const t0 = Date.now() - 60_000 // the newest few seconds are pulled again: sync.typesAndLateWrites.test.ts
     await col.insertOne({ _id: "a" as any, name: "A", userId: "u1", createdAt: t0, updatedAt: t0, deletedAt: null })
     await col.insertOne({ _id: "b" as any, name: "B", userId: "u1", createdAt: t0 + 1, updatedAt: t0 + 1, deletedAt: null })
 
@@ -304,8 +304,8 @@ describe("pullChanges: parity with main on a first pull (advisor review)", () =>
       { _id: "ns", name: "n", userId: "u1", updatedAt: 1.7e18, createdAt: T, deletedAt: null },
     ] as any[])
     const first = await pullChanges({ model: "things_pullpush", checkpoint: null })
-    expect(first.checkpoint).toBe(1.7e18)
-    const second = await pullChanges({ model: "things_pullpush", checkpoint: first.checkpoint })
+    expect(first.checkpoint).toBeLessThan(1.7e18) // held behind the clock
+    const second = await pullChanges({ model: "things_pullpush", checkpoint: 1.7e18 })
     expect(second.documents).toEqual([])
   })
 })

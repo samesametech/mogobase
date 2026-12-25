@@ -24,7 +24,7 @@ beforeAll(async () => {
   })
   server = http.createServer()
   wss = attachMogobaseWebSocket(server)
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -35,7 +35,7 @@ afterAll(async () => {
 
 describe("attachWs: a handler's ctx.headers", () => {
   it("reads a header by key and by get(), and the methods are not keys", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`, { "X-User": "u17" })
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`, { "X-User": "u17" })
     await client.open()
     client.send({ type: "query", name: "r17.whoAsks", args: {} })
     expect((await client.waitFor((m) => m.type === "QueryResult")).data).toEqual({ byGet: "u17", byKey: "u17", keys: false })

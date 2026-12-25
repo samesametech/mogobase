@@ -7,6 +7,7 @@ import { createWsClient } from "../helpers/wsClient"
 import DB from "@/db"
 import { defineModel } from "@/runtime/models"
 import { attachMogobaseWebSocket } from "@/server/attachWs"
+import { v } from "@/server/handlers"
 import app, { setHonoSyncPolicy } from "@/server/hono"
 import { pullChanges, pushChanges, type SyncPolicy } from "@/server/sync"
 
@@ -56,8 +57,8 @@ describe("a push's conflicts show what a pull would", () => {
     ["over the WebSocket", async (rows: any[], user: string) => {
       const server = http.createServer()
       const wss = attachMogobaseWebSocket(server, "/ws", { syncPolicy: mine })
-      await new Promise<void>((res) => server.listen(0, res))
-      const client = createWsClient(`ws://localhost:${(server.address() as AddressInfo).port}/ws`, { user })
+      await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
+      const client = createWsClient(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`, { user })
       await client.open()
       client.send({ type: "sync-push", model: LISTED, rows })
       const answer: any = await client.waitFor((m: any) => m.type === "SyncPushResult")
@@ -95,6 +96,30 @@ describe("a push's conflicts show what a pull would", () => {
     const res = await app.request("/api/sync?action=push", { method: "POST", body: JSON.stringify({ model: LISTED, rows: [stale("own")] }), headers: { "content-type": "application/json" } })
     expect(res.status).toBe(400)
     expect(await res.text()).not.toMatch(/session store/)
+  })
+
+  it("stores nothing that PowerSync's service throws on, in a model that native apps read", async () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const nested = (levels: number): any => (levels ? [nested(levels - 1)] : "end")
+    defineModel("push_streamed", v.object({ _id: v.string(), any: v.any() }), { sync: true, streamWhere: "everyone" })
+    defineModel("push_unstreamed", v.object({ _id: v.string(), any: v.any() }), { sync: true })
+    const stored = async (model: string, levels: number) => {
+      const _id = `${model}-${levels}`
+      await push(model, { _id, any: nested(levels), updatedAt: Date.now() })
+      return !!(await DB.db.collection<any>(model).findOne({ _id }))
+    }
+    expect([await stored("push_streamed", 20), await stored("push_streamed", 21), await stored("push_unstreamed", 21)]).toEqual([true, false, true])
+    await stored("push_streamed", 22)
+    // A delete is stored all the same, without the value.
+    const rows = DB.db.collection<any>("push_streamed")
+    await rows.insertOne({ _id: "deep", any: nested(25), updatedAt: 1, deletedAt: null })
+    for (const _id of ["deep", "never-stored"]) {
+      expect(await push("push_streamed", { _id, any: nested(21), _deleted: true, updatedAt: Date.now() })).toEqual({ conflicts: [] })
+      expect((await rows.findOne({ _id })).deletedAt).toBeTypeOf("number")
+    }
+    expect((await rows.findOne({ _id: "deep" })).any).toEqual(nested(25))
+    expect(await rows.findOne({ _id: "never-stored" })).not.toHaveProperty("any")
+    expect(warned.mock.calls.flat()).toEqual([expect.stringMatching(/push_streamed.*20 levels/)]) // once, however many a client sends
   })
 
   it("a caller of pushChanges with no filter gets the client's fields alone", async () => {

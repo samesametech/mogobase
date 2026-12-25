@@ -1,6 +1,8 @@
 // tests/unit/runtime/filterMatcher.test.ts
 import { describe, it, expect } from "vitest"
+import { Binary, UUID } from "mongodb"
 import { matches, isSupportedFilter, getPath, deepEqual } from "@/runtime/filterMatcher"
+import { isPlainDocument } from "@/runtime/plainDocument"
 
 describe("matches: scalar equality", () => {
   it("matches plain equality", () => {
@@ -17,6 +19,22 @@ describe("matches: scalar equality", () => {
     expect(matches({ a: null }, { a: null })).toBe(true)
     expect(matches({}, { a: null })).toBe(true)
     expect(matches({ a: 0 }, { a: null })).toBe(false)
+  })
+})
+
+describe("deepEqual", () => {
+  it("tells a key that is undefined from another key that is missing", () => {
+    expect(deepEqual({ a: 1, b: undefined }, { a: 1, c: 2 })).toBe(false)
+    expect(deepEqual({ a: 1, b: undefined }, { b: undefined, a: 1 })).toBe(true)
+  })
+  it("takes NaN for NaN, as MongoDB does", () => {
+    expect(deepEqual({ lat: NaN }, { lat: NaN })).toBe(true)
+    expect(deepEqual(new Map([["a", 1]]), {})).toBe(false)
+    expect(deepEqual(new Map([["a", 1]]), new Map([["a", 2]]))).toBe(false)
+    expect(deepEqual(new Map([["a", { b: 1 }]]), new Map([["a", { b: 1 }]]))).toBe(true)
+    expect(matches({ a: NaN }, { a: NaN })).toBe(true)
+    expect(deepEqual({ lat: NaN }, { lat: 0 })).toBe(false)
+    expect(deepEqual(0, -0)).toBe(true)
   })
 })
 
@@ -132,6 +150,31 @@ describe("getPath / deepEqual", () => {
     expect(deepEqual({ a: [1] }, { a: [1] })).toBe(true)
     expect(deepEqual({ a: 1 }, { a: 2 })).toBe(false)
     expect(deepEqual({ a: 1 }, { a: 1, b: 2 })).toBe(false)
+  })
+})
+
+describe("deepEqual: sets", () => {
+  it("compares two by their members, and with nothing else", () => {
+    expect(deepEqual(new Set(["a"]), new Set(["a"]))).toBe(true)
+    expect(deepEqual(new Set(["a"]), new Set(["b"]))).toBe(false)
+    expect(deepEqual(new Set(["a"]), {})).toBe(false)
+    expect(isPlainDocument(new Set())).toBe(false)
+  })
+})
+
+describe("matches: bytes", () => {
+  it("compares a filter's bytes with the stored ones, which come back as a Binary", () => {
+    const hash = Buffer.from([1, 2])
+    for (const mine of [hash, new Uint8Array(hash), new Binary(hash)]) {
+      expect(matches({ hash: new Binary(hash) }, { hash: mine })).toBe(true)
+      expect(matches({ hash: new Binary(hash) }, { hash: { $in: [mine] } })).toBe(true)
+      for (const other of [[1, 3], [1], [1, 2, 0]]) expect(matches({ hash: new Binary(Buffer.from(other)) }, { hash: mine })).toBe(false)
+    }
+    expect(matches({ hash: new Binary(hash) }, { hash: { _bsontype: "Binary", sub_type: 0 } })).toBe(false) // a client's JSON
+    // Of another subtype it is another value to MongoDB.
+    const uuid = new UUID()
+    expect(matches({ hash: uuid }, { hash: uuid.buffer })).toBe(false)
+    expect(matches({ hash: uuid }, { hash: new UUID(uuid.toHexString()) })).toBe(true)
   })
 })
 

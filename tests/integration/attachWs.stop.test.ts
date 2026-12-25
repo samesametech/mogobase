@@ -18,9 +18,9 @@ describe("attachWs stop()", () => {
   it("closes every client socket with 1001, so it reconnects to whatever attaches next", async () => {
     const server = http.createServer()
     const wss = attachMogobaseWebSocket(server, "/ws")
-    await new Promise<void>((res) => server.listen(0, res))
+    await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
     const port = (server.address() as AddressInfo).port
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     const closed = new Promise<number>((res) => client.ws.once("close", (code: number) => res(code)))
     await wss.stop()

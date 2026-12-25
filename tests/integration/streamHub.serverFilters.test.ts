@@ -63,7 +63,7 @@ beforeAll(async () => {
   })
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 50, serverSideWatchFilters: true })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -134,7 +134,7 @@ describe("server-side watch filters: what reaches this process", () => {
 describe("attachWs with serverSideWatchFilters", () => {
   it("a live query wakes for its own org's write, not another's", async () => {
     await DB.model(LIVE_MODEL).insertMany([{ _id: "x" as any, org: "a" }, { _id: "y" as any, org: "b" }])
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "hubServerLive", args: { org: "a" } })
     await client.waitFor((m) => m.type === "QueryResult" && m.success)

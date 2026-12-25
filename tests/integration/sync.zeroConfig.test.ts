@@ -48,8 +48,8 @@ beforeAll(async () => {
   })
   server = http.createServer()
   wss = attachMogobaseWebSocket(server, "/ws", { syncPolicy: open }) // no other option
-  await new Promise<void>((res) => server.listen(0, res))
-  process.env.MOGOBASE_URL = `ws://localhost:${(server.address() as AddressInfo).port}/ws`
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
+  process.env.MOGOBASE_URL = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`
 })
 
 afterAll(async () => {

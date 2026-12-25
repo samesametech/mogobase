@@ -3,8 +3,7 @@ import { cors } from "hono/cors"
 import ws from "@/server/ws"
 import handlers from "@/server/handlers"
 import DB from "@/db"
-import path from "path"
-import { config } from "dotenv"
+import { loadEnv } from "@/server/loadEnv"
 import { publicError } from "@/server/publicError"
 import { devHost } from "@/server/devHost"
 import { readJson } from "@/server/readJson"
@@ -17,9 +16,7 @@ export function setHonoSyncPolicy(policy: SyncPolicy | undefined) {
   ws.setSyncPolicy(policy)
 }
 
-const cwd = process.cwd()
-
-config({ path: [path.join(cwd, ".env"), path.join(cwd, ".env.local")] })
+loadEnv()
 
 const app = new Hono()
 

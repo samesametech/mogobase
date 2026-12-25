@@ -17,13 +17,28 @@ import type {
   SyncDoc,
   SyncHandle,
   SyncOptions,
+  SyncPullResult,
   SyncStatus,
 } from "@/client/sync-types"
-import { SYNC_RECONNECT_MAX_MS } from "@/client/sync-types"
+import { MAX_PULL_BATCH, pullEnd, SYNC_RECONNECT_MAX_MS } from "@/client/sync-types"
 import { openClientSocket, type ClientSocket } from "@/runtime/clientSocket"
 
-type PullResp = { documents: SyncDoc[]; checkpoint: number | null }
+type PullResp = Pick<SyncPullResult, "documents" | "checkpoint" | "heldCheckpoint">
 type PushResp = { conflicts: SyncDoc[] }
+
+// Rows are remembered this long before the checkpoint too: a server whose clock is behind brings them again.
+const REMEMBER_MS = 60_000
+
+/** A record of the store as the row it holds. */
+function rowOf(raw: any): SyncDoc {
+  let blob: any = {}
+  try {
+    blob = raw.data ? JSON.parse(raw.data) : raw
+  } catch {}
+  const updatedAt = typeof blob.updatedAt === "number" ? blob.updatedAt : Date.now()
+  const deletedAt = raw.deleted_at ?? blob.deletedAt ?? null
+  return { ...blob, _id: raw.id || blob._id, updatedAt, deletedAt, _deleted: !!deletedAt }
+}
 
 function defaultWsUrl(): string {
   if (typeof window === "undefined") {
@@ -40,7 +55,7 @@ export async function startWatermelonSync(
   const { synchronize } = await import("@nozbe/watermelondb/sync")
 
   const wsUrl = options.wsUrl || defaultWsUrl()
-  const batchSize = options.batchSize ?? 200
+  const batchSize = Math.min(options.batchSize ?? 200, MAX_PULL_BATCH)
 
   // Watermelon doesn't expose its own "list of registered tables" surface in a
   // type-safe way, so we rely on the caller-provided list or sniff via the
@@ -67,8 +82,18 @@ export async function startWatermelonSync(
   // Per-model checkpoint cache (numeric ms timestamps). lastPulledAt from
   // synchronize is a single number — but we sync per-model with our own
   // per-model checkpoint, so we ignore lastPulledAt and use this map instead.
-  const checkpoints = new Map<string, number | null>()
-  for (const m of targetModels) checkpoints.set(m, null)
+  type Place = {
+    cursor: number | null
+    /** A pull that its last cycle did not end, and its first held checkpoint. */
+    open?: { held?: number }
+    /** The rows that a next pull brings again, as they were applied. Applied again they would undo what was done here
+     * since: a tombstone destroys a row made anew, a conflictResolver takes the old row. */
+    rows: Map<string, { at: number; data: string }>
+  }
+  const places = new Map<string, Place>()
+  // The server's rows in place of edits it refused, which WatermelonDB takes for synced: the next cycle applies them.
+  // `mine`: an edit refused for its age alone, which the app's conflictResolver may merge.
+  const refused = new Map<string, Map<string, { theirs: SyncDoc; mine?: SyncDoc }>>()
 
   let cancelled = false
   let conn: ClientSocket | null = null
@@ -108,19 +133,18 @@ export async function startWatermelonSync(
   }
 
   async function wsPull(model: string, checkpoint: number | null): Promise<PullResp> {
-    const pending = awaitPull(model)
+    // Sent first: one that waits for an answer to nothing takes the next request's, which then waits for good.
     const sent = sendOrFail({ type: "sync-pull", model, checkpoint, batchSize })
     if (!sent) throw new Error("WebSocket not open")
-    return pending
+    return awaitPull(model)
   }
   async function wsPush(
     model: string,
     rows: { assumedMasterState: SyncDoc | null; newDocumentState: SyncDoc }[]
   ): Promise<PushResp> {
-    const pending = awaitPush(model)
     const sent = sendOrFail({ type: "sync-push", model, rows })
     if (!sent) throw new Error("WebSocket not open")
-    return pending
+    return awaitPush(model)
   }
 
   async function runSync() {
@@ -132,6 +156,8 @@ export async function startWatermelonSync(
     runningPromise = (async () => {
       inSyncCycle = true
       setStatus("pulling")
+      const pulled = new Map<string, Place>()
+      let again = false
       try {
         await synchronize({
           database: wdb,
@@ -141,36 +167,45 @@ export async function startWatermelonSync(
             const changes: any = {}
             for (const model of targetModels) {
               changes[model] = { created: [], updated: [], deleted: [] }
-              let cursor = checkpoints.get(model) ?? null
+              const place = places.get(model)
+              let cursor = place?.cursor ?? null
+              let held = place?.open?.held
+              let ended = false
+              const latest = new Map<string, SyncDoc>()
               // Page until the server returns an empty/unchanging checkpoint.
               for (let i = 0; i < 100; i++) {
                 const rs = await wsPull(model, cursor)
-                if (!rs.documents.length) {
-                  cursor = rs.checkpoint
-                  break
-                }
-                for (const d of rs.documents) {
-                  if (d._deleted) {
-                    changes[model].deleted.push(d._id)
-                  } else {
-                    // Watermelon merges create-or-update from `updated`.
-                    changes[model].updated.push({
-                      id: d._id,
-                      data: JSON.stringify(d),
-                      deleted_at: d.deletedAt ?? null,
-                    })
-                  }
-                }
-                if (rs.checkpoint === cursor) {
-                  cursor = rs.checkpoint
-                  break
-                }
+                held ??= rs.heldCheckpoint
+                for (const d of rs.documents) latest.set(d._id, d)
+                ended = rs.documents.length < batchSize || rs.checkpoint === cursor
                 cursor = rs.checkpoint
-                if (rs.documents.length < batchSize) break
+                if (ended) break
               }
-              checkpoints.set(model, cursor)
+              const end = pullEnd(cursor, held)
+              const recent = (at: number) => end === null || at > end - REMEMBER_MS
+              const rows = new Map([...(place?.rows ?? [])].filter(([, row]) => recent(row.at)))
+              for (const [id, { theirs }] of refused.get(model) ?? []) if (!latest.has(id)) latest.set(id, theirs)
+              for (const [id, d] of latest) {
+                const data = JSON.stringify(d)
+                const known = !refused.get(model)?.has(id) && place?.rows.get(id)?.data === data
+                if (recent(d.updatedAt)) rows.set(id, { at: d.updatedAt, data })
+                if (known) continue
+                if (d._deleted) changes[model].deleted.push(id)
+                // Watermelon merges create-or-update from `updated`.
+                else changes[model].updated.push({ id, data, deleted_at: d.deletedAt ?? null })
+              }
+              pulled.set(model, ended ? { cursor: end, rows } : { cursor, open: { held }, rows })
             }
             return { changes, timestamp: Date.now() }
+          },
+          // Only now: rows of a pull that failed on a later model are not in the store.
+          onDidPullChanges: async () => {
+            for (const [model, place] of pulled) {
+              places.set(model, place)
+              // Whatever comes of the push: the pull has got further, so this ends.
+              if (place.open) pendingTrigger = true
+            }
+            refused.clear()
           },
           pushChanges: async ({ changes }: { changes: any; lastPulledAt: number }) => {
             setStatus("pushing")
@@ -182,24 +217,7 @@ export async function startWatermelonSync(
                 deleted: string[]
               }
               const rows: { assumedMasterState: SyncDoc | null; newDocumentState: SyncDoc }[] = []
-              const decode = (raw: any) => {
-                let blob: any = {}
-                try {
-                  blob = raw.data ? JSON.parse(raw.data) : raw
-                } catch {}
-                const _id = raw.id || blob._id
-                const updatedAt = typeof blob.updatedAt === "number" ? blob.updatedAt : Date.now()
-                const deletedAt = raw.deleted_at ?? blob.deletedAt ?? null
-                return {
-                  ...blob,
-                  _id,
-                  updatedAt,
-                  deletedAt,
-                  _deleted: !!deletedAt,
-                } as SyncDoc
-              }
-              for (const c of set.created) rows.push({ assumedMasterState: null, newDocumentState: decode(c) })
-              for (const u of set.updated) rows.push({ assumedMasterState: null, newDocumentState: decode(u) })
+              for (const raw of [...set.created, ...set.updated]) rows.push({ assumedMasterState: null, newDocumentState: rowOf(raw) })
               for (const id of set.deleted) {
                 const now = Date.now()
                 rows.push({
@@ -213,17 +231,33 @@ export async function startWatermelonSync(
                 })
               }
               if (rows.length === 0) continue
-              await wsPush(model, rows)
+              const { conflicts } = await wsPush(model, rows)
+              if (!conflicts.length) continue
+              const sent = new Map(rows.map(({ newDocumentState: d }) => [d._id, d]))
+              // One as new as the server's row was refused by its transform, and a merge would be as well.
+              const older = (d: SyncDoc) => (sent.get(d._id)!.updatedAt < d.updatedAt ? sent.get(d._id) : undefined)
+              refused.set(model, new Map(conflicts.map((d) => [d._id, { theirs: d, mine: older(d) }])))
+              again = true
             }
           },
           conflictResolver: options.conflictResolver
-            ? (table: string, local: any, remote: any, _resolved: any) => {
-                const pick = options.conflictResolver!(table, local, remote)
-                return pick
+            ? (table: string, local: any, remote: any, resolved: any) => {
+                // WatermelonDB asks about every pulled row it has, and pushes an answer that is not marked synced.
+                const mine = local._status === "synced" ? refused.get(table)?.get(local.id)?.mine : rowOf(local)
+                if (!mine) return resolved
+                const theirs = JSON.parse(remote.data)
+                const pick = options.conflictResolver!(table, mine, theirs)
+                const data = JSON.stringify(pick)
+                if (data === remote.data) return { ...remote, _status: "synced", _changed: "" }
+                // Not older than the row it answers, or the server would refuse it.
+                const updatedAt = Math.max(pick.updatedAt ?? 0, theirs.updatedAt)
+                return { ...resolved, data: JSON.stringify({ ...pick, updatedAt }), deleted_at: pick.deletedAt ?? null, _status: "updated", _changed: "data,deleted_at" }
               }
             : undefined,
           sendCreatedAsUpdated: true,
         } as any)
+        // For the refused rows, and not after a failure: it would come again at once.
+        if (again) pendingTrigger = true
         setStatus("live")
       } catch (err) {
         console.warn("[mogobase/sync] watermelon synchronize failed:", err)
@@ -283,7 +317,7 @@ export async function startWatermelonSync(
       if (msg.success === false || msg.error) {
         nextErr?.(new Error(msg.error || "sync-pull failed"))
       } else {
-        next({ documents: msg.documents || [], checkpoint: msg.checkpoint ?? null })
+        next({ documents: msg.documents || [], checkpoint: msg.checkpoint ?? null, heldCheckpoint: msg.heldCheckpoint })
       }
       return
     }

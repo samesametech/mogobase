@@ -3,6 +3,7 @@
 // a cursor-like object for find() chaining.
 
 import type { RxCollection, RxDocument } from "rxdb"
+import { datesAsText, filterByText } from "@/runtime/wire"
 
 type MongoFilter = any
 type MongoUpdate = any
@@ -49,7 +50,8 @@ function rewriteNullEq(filter: any): any {
 
 function toSelector(filter: MongoFilter): any {
   if (!filter || typeof filter !== "object") return {}
-  return rewriteNullEq(filter)
+  // RxDB caches a query by its JSON, where NaN is null; `true` equals no date and is in no order with one.
+  return rewriteNullEq(filterByText(filter, true))
 }
 
 function injectUpdatedAt(update: MongoUpdate, now: number): MongoUpdate {
@@ -175,7 +177,7 @@ export class RxMongoAdapter {
     }
     if (!toInsert.updatedAt) toInsert.updatedAt = now
     if (!toInsert.createdAt) toInsert.createdAt = now
-    await this._rx.insert(toInsert)
+    await this._rx.insert(datesAsText(toInsert))
     return { acknowledged: true, insertedId: _id }
   }
 
@@ -196,13 +198,13 @@ export class RxMongoAdapter {
       if (!next.createdAt) next.createdAt = now
       return next
     })
-    await this._rx.bulkInsert(toInsert)
+    await this._rx.bulkInsert(datesAsText(toInsert))
     return { acknowledged: true, insertedIds: ids }
   }
 
   async updateOne(filter: MongoFilter, update: MongoUpdate) {
     const now = Date.now()
-    const stamped = injectUpdatedAt(update, now)
+    const stamped = datesAsText(injectUpdatedAt(update, now))
     const doc = await this._rx.findOne({ selector: toSelector(filter) }).exec()
     if (!doc) return { acknowledged: true, matchedCount: 0, modifiedCount: 0 }
     await (doc as RxDocument).incrementalModify((data: any) => applyUpdate(data, stamped))
@@ -211,7 +213,7 @@ export class RxMongoAdapter {
 
   async updateMany(filter: MongoFilter, update: MongoUpdate) {
     const now = Date.now()
-    const stamped = injectUpdatedAt(update, now)
+    const stamped = datesAsText(injectUpdatedAt(update, now))
     const docs = await this._rx.find({ selector: toSelector(filter) }).exec()
     await Promise.all(
       docs.map((d: RxDocument) => d.incrementalModify((data: any) => applyUpdate(data, stamped)))

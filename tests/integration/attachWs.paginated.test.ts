@@ -31,7 +31,7 @@ beforeAll(async () => {
 
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 100 })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -54,7 +54,7 @@ describe("attachWs: paginated query", () => {
       })
     }
 
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "paginated-query", name: "listNotes", args: { paginationOpts: { limit: 3 } } })
     const first = await client.waitFor((m) => m.type === "PaginatedQueryResult")

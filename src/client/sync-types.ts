@@ -31,7 +31,16 @@ export type SyncPullResult = {
   model: string
   documents: SyncDoc[]
   checkpoint: number | null
+  /** On a full answer with rows of the last seconds: no later than this may the pull end, whatever the answers after it say. */
+  heldCheckpoint?: number
 }
+
+/** The most rows a pull answers, but for a group of one stamp. A client that asks for more takes a full answer for the last one. */
+export const MAX_PULL_BATCH = 1000
+
+/** Where a pull goes on from once it has ended: the first held checkpoint of its answers, if that is earlier. */
+export const pullEnd = (checkpoint: number | null, held: number | undefined): number | null =>
+  held === undefined || checkpoint === null ? checkpoint : Math.min(checkpoint, held)
 
 export type SyncPushRow = {
   assumedMasterState: SyncDoc | null

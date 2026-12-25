@@ -13,7 +13,7 @@ afterEach(() => void vi.restoreAllMocks())
 
 const opens = (server: any, origin?: string) =>
   new Promise<boolean>((resolve) => {
-    const ws = new WebSocket(`ws://localhost:${(server.address() as AddressInfo).port}/ws`, { headers: { authorization: "Bearer t", ...(origin ? { origin } : {}) } })
+    const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`, { headers: { authorization: "Bearer t", ...(origin ? { origin } : {}) } })
     ws.on("open", () => (ws.terminate(), resolve(true)))
     ws.on("error", () => resolve(false))
   })
@@ -21,8 +21,8 @@ const opens = (server: any, origin?: string) =>
 const listening = async (attach: (server: http.Server) => { stop: () => Promise<unknown> }) => {
   const server = http.createServer()
   const wss = attach(server)
-  await new Promise<void>((res) => server.listen(0, res))
-  return { server, own: () => `http://localhost:${(server.address() as AddressInfo).port}`, stop: () => wss.stop() }
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
+  return { server, own: () => `http://127.0.0.1:${(server.address() as AddressInfo).port}`, stop: () => wss.stop() }
 }
 
 describe("another site's page", () => {
@@ -63,7 +63,7 @@ describe("another site's page", () => {
 
   it("mogobase dev refuses it: its socket and its writes", async () => {
     const server = await new Promise<any>((res) => {
-      const s = serve({ fetch: app.fetch, port: 0 }, () => res(s))
+      const s = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" }, () => res(s))
     })
     legacy.injectWebSocket(server)
     for (const local of ["http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:3000"]) expect(await opens(server, local)).toBe(true)

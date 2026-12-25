@@ -17,11 +17,12 @@ import type {
   SyncPullResult,
   SyncPushResult,
 } from "@/client/sync-types"
-import { SYNC_RECONNECT_MAX_MS } from "@/client/sync-types"
+import { MAX_PULL_BATCH, pullEnd, SYNC_RECONNECT_MAX_MS } from "@/client/sync-types"
 import { openClientSocket, type ClientSocket } from "@/runtime/clientSocket"
 
+type PullResp = Pick<SyncPullResult, "documents" | "checkpoint" | "heldCheckpoint">
 type PendingPull = {
-  resolve: (rs: { documents: SyncDoc[]; checkpoint: number | null }) => void
+  resolve: (rs: PullResp) => void
   reject: (err: any) => void
 }
 type PendingPush = {
@@ -107,7 +108,7 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
       if ((msg as any).success === false || (msg as any).error) {
         next.reject(new Error((msg as any).error || "sync-pull failed"))
       } else {
-        next.resolve({ documents: r.documents || [], checkpoint: r.checkpoint ?? null })
+        next.resolve({ documents: r.documents || [], checkpoint: r.checkpoint ?? null, heldCheckpoint: r.heldCheckpoint })
       }
       return
     }
@@ -150,7 +151,7 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
     return conn?.send(payload) ?? false
   }
 
-  function awaitPull(model: string): Promise<{ documents: SyncDoc[]; checkpoint: number | null }> {
+  function awaitPull(model: string): Promise<PullResp> {
     return new Promise((resolve, reject) => {
       const q = pendingPulls.get(model) || []
       q.push({ resolve, reject })
@@ -171,6 +172,9 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
     const collection = db.collections[model]
     if (!collection) continue
     const subj = subjects.get(model)
+    // RxDB drops the checkpoint of an empty answer, which ends a pull of full batches: the server's word where to go on.
+    let goOnFrom: number | null = null
+    let held: number | undefined
 
     const replication = replicateRxCollection({
       collection,
@@ -179,7 +183,7 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
       retryTime: 5000,
       deletedField: "_deleted",
       pull: {
-        batchSize,
+        batchSize: Math.min(batchSize, MAX_PULL_BATCH),
         stream$: subj.asObservable(),
         async handler(checkpointOrNull: any, batch: number) {
           setStatus("pulling")
@@ -191,7 +195,7 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
           const sent = sendOrThrow({
             type: "sync-pull",
             model,
-            checkpoint,
+            checkpoint: goOnFrom ?? checkpoint,
             batchSize: batch,
           })
           if (!sent) {
@@ -204,10 +208,17 @@ export async function startRxSync(db: RxDatabase, options: SyncOptions = {}): Pr
             throw new Error("sync-pull: WebSocket not open")
           }
           const rs = await pending
+          held ??= rs.heldCheckpoint
+          let next = rs.checkpoint
+          if (rs.documents.length < batch) {
+            next = pullEnd(next, held)
+            held = undefined
+          }
+          goOnFrom = rs.documents.length ? null : next
           setStatus("live")
           return {
             documents: rs.documents as any[],
-            checkpoint: rs.checkpoint != null ? { ts: rs.checkpoint, updatedAt: rs.checkpoint } : checkpointOrNull,
+            checkpoint: next != null ? { ts: next, updatedAt: next } : checkpointOrNull,
           }
         },
       },

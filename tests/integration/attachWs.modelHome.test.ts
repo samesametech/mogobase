@@ -52,7 +52,7 @@ beforeAll(async () => {
 
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 50 })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -75,7 +75,7 @@ const results = (c: { inbox: any[] }) => c.inbox.filter((m) => m.type === "Query
 describe("attachWs: a model with one declared home is watched there", () => {
   for (const name of ["homedMembers", "homedMembersPipeline"]) {
     it(`${name}: a tenant socket wakes for a write to the model's home`, async () => {
-      const tenant = createWsClient(`ws://localhost:${port}/ws`, { "x-tenant": "yes" })
+      const tenant = createWsClient(`ws://127.0.0.1:${port}/ws`, { "x-tenant": "yes" })
       await tenant.open()
       tenant.send({ type: "query", name, args: {} })
       await tenant.waitFor((m) => m.type === "QueryResult")
@@ -97,7 +97,7 @@ describe("attachWs: a model with one declared home is watched there", () => {
 
 describe("attachWs: a watch that names its database (review round 4)", () => {
   it("listens there, whatever the request resolved to", async () => {
-    const tenant = createWsClient(`ws://localhost:${port}/ws`, { "x-tenant": "yes" })
+    const tenant = createWsClient(`ws://127.0.0.1:${port}/ws`, { "x-tenant": "yes" })
     await tenant.open()
     tenant.send({ type: "query", name: "ruledMembers", args: {} })
     await tenant.waitFor((m) => m.type === "QueryResult")

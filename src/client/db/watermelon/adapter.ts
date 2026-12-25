@@ -12,6 +12,7 @@ import { Database, Q } from "@nozbe/watermelondb"
 
 import { applyUpdate, decodeRaw, genId, getPath, matches, MongoFilter, MongoUpdate } from "./filters"
 import { compareDecimalStrings } from "@/runtime/filterMatcher"
+import { filterByText } from "@/runtime/wire"
 
 export type CrossTabMsg =
   | { table: string; op: "upsert"; doc: any }
@@ -48,7 +49,9 @@ class FindCursor {
     // The model's v.decimal128() fields (decimal128Paths): their decimal strings compare with
     // numbers by value, and sort by value, as the server's Decimal128 values do.
     private decimalFields: ReadonlySet<string> = new Set()
-  ) {}
+  ) {
+    this.filter = filterByText(filter)
+  }
 
   sort(spec: any) {
     this._sort = spec

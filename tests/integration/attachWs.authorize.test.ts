@@ -47,12 +47,12 @@ let stops: (() => Promise<void>)[] = []
 async function owner(options: AttachMogobaseOptions = {}) {
   const server = http.createServer()
   const wss = attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 20, authorize, ...options })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   stops.push(async () => {
     await wss.stop()
     await new Promise<void>((res) => server.close(() => res()))
   })
-  return { wss, url: `ws://localhost:${(server.address() as AddressInfo).port}/ws` }
+  return { wss, url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws` }
 }
 
 const connect = async (url: string, token: string, headers: Record<string, string> = {}) => {
@@ -717,13 +717,13 @@ describe("authorize: beside the app's own browsers", () => {
     const server = http.createServer()
     const own = attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 20 })
     const remote = attachMogobaseWebSocket(server, "/ws-remote", { refetchDebounceMs: 20, authorize })
-    await new Promise<void>((res) => server.listen(0, res))
+    await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
     stops.push(async () => {
       await remote.stop()
       await own.stop()
       await new Promise<void>((res) => server.close(() => res()))
     })
-    const base = `ws://localhost:${(server.address() as AddressInfo).port}`
+    const base = `ws://127.0.0.1:${(server.address() as AddressInfo).port}`
     expect(await statusOf(`${base}/ws`)).toBe(101)
     expect(await statusOf(`${base}/ws-remote`)).toBe(401)
     const [browser, ann] = [createWsClient(`${base}/ws`), await connect(`${base}/ws-remote`, "ann")]

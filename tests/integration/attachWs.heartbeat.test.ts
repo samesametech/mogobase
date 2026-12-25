@@ -15,7 +15,7 @@ beforeAll(async () => {
   await DB.connect()
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws", { heartbeatMs: 100 })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -25,7 +25,7 @@ afterAll(async () => {
 
 describe("attachWs heartbeat", () => {
   it("pings connected clients on the interval", async () => {
-    const ws = new WebSocket(`ws://localhost:${port}/ws`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`)
     await new Promise<void>((res, rej) => {
       ws.once("open", () => res())
       ws.once("error", rej)
@@ -41,7 +41,7 @@ describe("attachWs heartbeat", () => {
   })
 
   it("terminates clients that never pong", async () => {
-    const ws = new WebSocket(`ws://localhost:${port}/ws`, { autoPong: false })
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { autoPong: false })
     await new Promise<void>((res, rej) => {
       ws.once("open", () => res())
       ws.once("error", rej)

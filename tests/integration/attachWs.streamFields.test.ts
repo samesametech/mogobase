@@ -80,7 +80,7 @@ beforeAll(async () => {
         syncPolicy: async () => ({ allow: true, filter: { organizationId: "o1" } }),
       })
     )
-    await new Promise<void>((res) => server.listen(0, res))
+    await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
     ports[mode] = (server.address() as AddressInfo).port
     servers.push(server)
   }
@@ -124,7 +124,7 @@ const clients: ReturnType<typeof createWsClient>[] = []
 const results = (client: ReturnType<typeof createWsClient>) => client.inbox.filter((m) => m.type === "QueryResult")
 
 async function subscribe(port: number, msg: any) {
-  const client = createWsClient(`ws://localhost:${port}/ws`)
+  const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
   clients.push(client)
   await client.open()
   client.send(msg)

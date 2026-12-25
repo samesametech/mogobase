@@ -49,7 +49,7 @@ beforeAll(async () => {
 
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 50 })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -70,7 +70,7 @@ const payments = () => wrapDbWithAutoStamp(DB).model(MODEL)
 const results = (client: ReturnType<typeof createWsClient>) => client.inbox.filter((m) => m.type === "QueryResult")
 
 async function subscribe(msg: any) {
-  const client = createWsClient(`ws://localhost:${port}/ws`)
+  const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
   await client.open()
   client.send(msg)
   await client.waitFor((m) => m.type === "QueryResult" && m.success)

@@ -28,11 +28,11 @@ export async function fakeOwner(port = 0) {
     })
     if (owner.expiresIn !== undefined) s.send({ type: "Authorized", success: true, expiresIn: owner.expiresIn })
   })
-  await new Promise<void>((res) => server.listen(port, res))
+  await new Promise<void>((res) => server.listen(port, "127.0.0.1", res))
   return Object.assign(owner, {
     sockets,
     port: (server.address() as AddressInfo).port,
-    url: `ws://localhost:${(server.address() as AddressInfo).port}/ws`,
+    url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`,
     stop: async () => {
       for (const ws of wss.clients) ws.terminate()
       await new Promise<void>((res) => wss.close(() => server.close(() => res())))

@@ -39,7 +39,7 @@ export function decimal128() {
 }
 
 // Unwrap optional/nullable/default/etc. wrappers to the innermost schema.
-function unwrap(schema: any): any {
+export function unwrap(schema: any): any {
   let cur = schema
   while (cur && cur._def && cur._def.innerType) cur = cur._def.innerType
   return cur
@@ -54,33 +54,35 @@ export function isDecimal128Schema(schema: any): boolean {
 
 // ZodObject exposes `.shape`; ZodArray exposes `_def.element`. Both may sit
 // behind optional/nullable wrappers, so unwrap before inspecting.
-function objectShape(schema: any): Record<string, any> | undefined {
+export function objectShape(schema: any): Record<string, any> | undefined {
   const s = unwrap(schema)
   return s && typeof s.shape === "object" ? s.shape : undefined
 }
-function arrayElement(schema: any): any {
+export function arrayElement(schema: any): any {
   const s = unwrap(schema)
   return s && s._def ? s._def.element : undefined
 }
 
-// True if the schema declares at least one decimal128 field anywhere. Used by
-// autoStamp to skip the read-decode walk entirely for decimal-free models.
-export function schemaHasDecimal128(schema: any): boolean {
+// Whether the schema has a decimal128 field anywhere: autoStamp decodes no others' reads.
+// `seen`: a schema may hold itself (a tree of comments), and one looked at once needs no second look.
+export function schemaHasDecimal128(schema: any, seen = new Set<any>()): boolean {
   if (!schema) return false
   if (isDecimal128Schema(schema)) return true
   const shape = objectShape(schema)
   if (shape) {
+    if (seen.has(shape)) return false
+    seen.add(shape)
     for (const k of Object.keys(shape)) {
-      if (schemaHasDecimal128(shape[k])) return true
+      if (schemaHasDecimal128(shape[k], seen)) return true
     }
     return false
   }
   const el = arrayElement(schema)
-  if (el) return schemaHasDecimal128(el)
+  if (el) return schemaHasDecimal128(el, seen)
   return false
 }
 
-type Make = (s: string) => any
+type Make = (s: string, value: any) => any
 
 function isDecimalValue(v: any): boolean {
   return !!v && typeof v === "object" && (v as any)._bsontype === "Decimal128"
@@ -90,7 +92,7 @@ function makeDecimal(v: any, make: Make): any {
   if (v == null) return v
   if (isDecimalValue(v)) return v // idempotent
   if (nestsLists(v)) throw new Error("Not a decimal: a list of lists")
-  return make(typeof v === "string" ? v : String(v))
+  return make(typeof v === "string" ? v : String(v), v)
 }
 
 // Schema-guided write encode. Walks the schema alongside the value and
@@ -179,6 +181,18 @@ export function encodeDecimal128Patch(schema: any, patch: any, make: Make): any 
   return out
 }
 
+/** A decimal's plain digits: MongoDB spells a small or a large one with an exponent (`0E-8`), which `v.decimal128()` refuses. */
+export function plainDecimal(text: string): string {
+  const [, sign, whole, fraction = "", exponent] = /^(-?)(\d+)(?:\.(\d+))?E([+-]?\d+)$/i.exec(text) ?? []
+  // Past what amounts need it stays as it is: a client's list of 1E+6000 filled the memory.
+  if (!exponent || Math.abs(Number(exponent)) > 40) return text
+  if (Number(exponent) > 0 && /^0*$/.test(whole + fraction)) return `${sign}0`
+  const point = whole.length + Number(exponent)
+  const digits = (whole + fraction).padStart(whole.length + fraction.length + Math.max(0, 1 - point), "0").padEnd(point, "0")
+  const at = Math.max(point, 1)
+  return sign + digits.slice(0, at).replace(/^0+(?=\d)/, "") + (digits.length > at ? `.${digits.slice(at)}` : "")
+}
+
 // Schema-agnostic read decode. Deeply walks any value and converts every BSON
 // Decimal128 to its canonical decimal string. Schema-free on purpose: it must
 // also cover `aggregate` output whose shape isn't statically known. Native
@@ -186,7 +200,7 @@ export function encodeDecimal128Patch(schema: any, patch: any, make: Make): any 
 // plain objects and arrays are recursed.
 export function decodeDecimal128Deep(value: any): any {
   if (value == null) return value
-  if (isDecimalValue(value)) return value.toString()
+  if (isDecimalValue(value)) return plainDecimal(value.toString())
   if (Array.isArray(value)) return value.map((v) => decodeDecimal128Deep(v))
   if (typeof value === "object") {
     const proto = Object.getPrototypeOf(value)
@@ -202,21 +216,19 @@ export function decodeDecimal128Deep(value: any): any {
 }
 
 /**
- * The dotted paths of a schema's `v.decimal128()` fields — through nested objects, and through
- * arrays (an array of objects continues into its elements, as a MongoDB path does; an array of
- * decimals is its own path). Takes a zod object or a plain `{ field: schema }` shape, as
- * defineModel does. For the offline WatermelonDB adapter, which compares exactly these fields
- * with numbers by value (the server holds them as Decimal128).
+ * The dotted paths of a schema's decimal fields, through arrays as a MongoDB path goes: the offline adapters compare these
+ * by value. They end where a schema holds itself (`within`: the shapes a path is inside of).
  */
-export function decimal128Paths(schema: any, prefix = ""): string[] {
+export function decimal128Paths(schema: any, prefix = "", within: any[] = []): string[] {
   if (!schema || typeof schema !== "object") return []
   if (isDecimal128Schema(schema)) return prefix ? [prefix] : []
   const shape = objectShape(schema) ?? (isPlainShape(schema) ? schema : undefined)
   if (shape) {
-    return Object.keys(shape).flatMap((key) => decimal128Paths(shape[key], prefix ? `${prefix}.${key}` : key))
+    if (within.includes(shape)) return []
+    return Object.keys(shape).flatMap((key) => decimal128Paths(shape[key], prefix ? `${prefix}.${key}` : key, [...within, shape]))
   }
   const el = arrayElement(schema)
-  return el ? decimal128Paths(el, prefix) : []
+  return el ? decimal128Paths(el, prefix, within) : []
 }
 
 // A plain `{ field: zodSchema }` object (not a zod schema itself).

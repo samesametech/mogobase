@@ -55,7 +55,7 @@ async function startOwner(port = 0) {
   let handshakes = 0
   server.on("request", (_req, res) => res.end())
   wss.on("connection", () => handshakes++)
-  await new Promise<void>((res) => server.listen(port, res))
+  await new Promise<void>((res) => server.listen(port, "127.0.0.1", res))
   let stopped: Promise<void> | undefined
   const stop = () =>
     (stopped ??= (async () => {
@@ -64,7 +64,7 @@ async function startOwner(port = 0) {
     })())
   stops.push(stop)
   const at = (server.address() as AddressInfo).port
-  return { wss, stop, port: at, url: `ws://localhost:${at}/ws`, handshakes: () => handshakes }
+  return { wss, stop, port: at, url: `ws://127.0.0.1:${at}/ws`, handshakes: () => handshakes }
 }
 
 /** A relay that knows its people by cookie, and passes every `remote.*` query to the owner. */
@@ -85,13 +85,13 @@ async function startRelay(url: string) {
       return (name) => (name.startsWith("remote.") ? owner : null)
     },
   })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   const stop = async () => {
     await wss.stop()
     await new Promise<void>((res) => server.close(() => res()))
   }
   stops.push(stop)
-  return { wss, url: `ws://localhost:${(server.address() as AddressInfo).port}/ws` }
+  return { wss, url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws` }
 }
 
 async function browser(url: string, who: string) {

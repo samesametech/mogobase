@@ -29,7 +29,7 @@ beforeAll(async () => {
   })
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 20, maxBufferedBytes: 1000 })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -49,7 +49,7 @@ const results = (c: { inbox: any[] }) => c.inbox.filter((m) => m.type === "Query
 
 describe("attachWs: backpressure (scalability review)", () => {
   it("a socket whose buffer is over maxBufferedBytes gets no re-runs until it drains, then one", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "backpressureRows", args: {} })
     await client.waitFor((m) => m.type === "QueryResult")

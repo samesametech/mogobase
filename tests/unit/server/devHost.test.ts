@@ -49,6 +49,18 @@ const devEntry = (files: Record<string, string> = {}) => {
   return import("@/dev/start").finally(() => fs.rmSync(dir, { recursive: true, force: true }))
 }
 
+it("`.env.local` wins over `.env`, as in Next.js, and the environment over both; the server.ts template reads them so too", async () => {
+  process.env.LOAD_ENV_SET = "environment"
+  try {
+    const env = (from: string) => `LOAD_ENV_BOTH=${from}\nLOAD_ENV_SET=${from}\n`
+    await listening(() => devEntry({ "../.env": `${env("env")}LOAD_ENV_ONE=env\n`, "../.env.local": env("local") }))
+    expect([process.env.LOAD_ENV_BOTH, process.env.LOAD_ENV_ONE, process.env.LOAD_ENV_SET]).toEqual(["local", "env", "environment"])
+  } finally {
+    for (const name of ["LOAD_ENV_BOTH", "LOAD_ENV_ONE", "LOAD_ENV_SET"]) delete process.env[name]
+  }
+  expect(fs.readFileSync("src/client/server.ts", "utf8")).toMatch(/loadDotenv\(\{ path: \[.*"\.env\.local"\).*"\.env"\)\]/)
+})
+
 describe("the standalone server's address", () => {
   for (const [label, entry] of [
     ["mogobase dev", devEntry],

@@ -20,10 +20,10 @@ beforeAll(async () => {
   })
   server = http.createServer()
   wss = attachMogobaseWebSocket(server, "/ws")
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   const port = (server.address() as AddressInfo).port
   // openLive builds its URL from this on every (re)connect
-  process.env.MOGOBASE_URL = `http://localhost:${port}`
+  process.env.MOGOBASE_URL = `http://127.0.0.1:${port}`
 })
 
 afterAll(async () => {

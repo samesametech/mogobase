@@ -37,7 +37,7 @@ beforeAll(async () => {
 
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 50 })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -55,7 +55,7 @@ beforeEach(async () => {
 
 describe("attachWs: a paginated re-run past 300 loaded rows", () => {
   it("re-reads all 350 loaded rows, in order, when a watched row changes", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "paginated-query", name: "pagedWindowRows", args: { paginationOpts: { limit: 100, sortAscending: true } } })
     await client.waitFor((m) => m.type === "PaginatedQueryResult" && m.success)
@@ -86,7 +86,7 @@ describe("attachWs: a paginated query that names no sort", () => {
   // own default (descending) ordered it — while loads and re-runs added sortAscending: true,
   // and the next page walked the other way from the cursor.
   it("keeps the first page's order through a load and a re-run", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "paginated-query", name: "pagedWindowRows", args: { paginationOpts: { limit: 3 } } })
     const first = await client.waitFor((m) => m.type === "PaginatedQueryResult" && m.success)
@@ -106,7 +106,7 @@ describe("attachWs: a paginated query that names no sort", () => {
 
 describe("attachWs: a first page the pager clamped", () => {
   it("a client asking for 1000 rows got 300, and a re-run keeps it at 300 — it does not grow to 1000", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "paginated-query", name: "pagedWindowRows", args: { paginationOpts: { limit: 1000, sortAscending: true } } })
     const first = await client.waitFor((m) => m.type === "PaginatedQueryResult" && m.success)

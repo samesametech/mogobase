@@ -42,7 +42,7 @@ beforeAll(async () => {
       return { allow: true, filter: policyFilter }
     },
   })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -72,7 +72,7 @@ const pushed = (id: string) =>
 describe("attachWs sync-subscribe (review round 5)", () => {
   it("watches the database sync pulls and pushes, not the one the request resolves to", async () => {
     DB.setRequestResolver(() => "mogobase_test_some_tenant")
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "sync-subscribe", models: [MODEL] })
     await settle()
@@ -85,7 +85,7 @@ describe("attachWs sync-subscribe (review round 5)", () => {
     DB.setRequestResolver(() => {
       throw new Error("no session")
     })
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "sync-subscribe", models: [MODEL] })
     await settle()
@@ -95,7 +95,7 @@ describe("attachWs sync-subscribe (review round 5)", () => {
   })
 
   it("two sync-subscribes in quick succession leave nothing behind once the socket closes", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "sync-subscribe", models: [MODEL] })
     client.send({ type: "sync-subscribe", models: [MODEL] })
@@ -109,7 +109,7 @@ describe("attachWs sync-subscribe (review round 5)", () => {
 describe("attachWs sync-subscribe: a policy filter the hub cannot run (review round 6)", () => {
   it("streams on a change stream of its own, filtered by MongoDB", async () => {
     policyFilter = { tags: { $elemMatch: { $eq: "mine" } } }
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "sync-subscribe", models: [MODEL] })
     await settle()
@@ -126,7 +126,7 @@ describe("attachWs sync-subscribe: a policy filter the hub cannot run (review ro
 describe("attachWs sync-subscribe (review round 7)", () => {
   it("a model not declared for sync never streams, whatever the policy says", async () => {
     policyFilter = undefined
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     client.send({ type: "sync-subscribe", models: [PLAIN] })
@@ -140,7 +140,7 @@ describe("attachWs sync-subscribe (review round 7)", () => {
 
   it("subscribes every model at once, not one policy and stream start after another", async () => {
     policyDelayMs = 150
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "sync-subscribe", models: [MODEL, ...EXTRA] })
     await vi.waitFor(() => expect(policyCalls).toHaveLength(3), { timeout: 2000 })
@@ -150,7 +150,7 @@ describe("attachWs sync-subscribe (review round 7)", () => {
 
   it("a sync stream of its own that ends is reopened, and the client told to pull", async () => {
     policyFilter = { tags: { $elemMatch: { $eq: "mine" } } }
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     client.send({ type: "sync-subscribe", models: [MODEL] })
@@ -169,7 +169,7 @@ describe("attachWs sync-subscribe (review round 7)", () => {
 
 describe("attachWs sync-subscribe: hard deletes (review round 10)", () => {
   it("another tenant's hard delete does not reach this tenant's sync stream", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "sync-subscribe", models: [MODEL] }) // the policy: userId u1
     await settle()
@@ -187,7 +187,7 @@ describe("attachWs sync-subscribe: a policy filter with \$expr (review round 14)
   // nothing ever matched, and clients heard of no write until they reconnected.
   it("streams the changes the same filter pulls", async () => {
     policyFilter = { $expr: { $eq: ["$userId", "u1"] } }
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "sync-subscribe", models: [MODEL] })
     await settle()
@@ -207,7 +207,7 @@ describe("attachWs sync-subscribe: a policy filter with \$jsonSchema (review rou
   // so clients were never told to pull. It now applies to the event's fullDocument.
   it("streams the changes the same filter pulls", async () => {
     policyFilter = { $jsonSchema: { required: ["userId"], properties: { userId: { enum: ["u1"] } } } }
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "sync-subscribe", models: [MODEL] })
     await settle()

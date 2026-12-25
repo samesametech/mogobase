@@ -28,6 +28,10 @@
       "types": "./types/server/sync.d.ts",
       "default": "./lib/server/sync.js"
     },
+    "./server/powersync": {
+      "types": "./types/server/powersync.d.ts",
+      "default": "./lib/server/powersync.js"
+    },
     "./relay": {
       "types": "./types/relay/index.d.ts",
       "default": "./lib/relay/index.js"
@@ -68,6 +72,7 @@
     "src/client/hooks",
     "src/client/api",
     "src/client/server.ts",
+    "src/native/templates",
     "CHANGELOG.md",
     "LICENSE",
     "package.json"

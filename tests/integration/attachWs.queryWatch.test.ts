@@ -27,7 +27,7 @@ beforeAll(async () => {
 
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 100 })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -43,7 +43,7 @@ beforeEach(async () => {
 
 describe("attachWs: useQuery with shared streamHub + debounce + backpressure", () => {
   it("subscribes once, receives initial result, then a coalesced update on burst write", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "listMyOrders", args: { userId: "u1" } })
     const initial = await client.waitFor((m) => m.type === "QueryResult")
@@ -73,8 +73,8 @@ describe("attachWs: useQuery with shared streamHub + debounce + backpressure", (
   })
 
   it("does not notify subscribers whose filter doesn't match", async () => {
-    const a = createWsClient(`ws://localhost:${port}/ws`)
-    const b = createWsClient(`ws://localhost:${port}/ws`)
+    const a = createWsClient(`ws://127.0.0.1:${port}/ws`)
+    const b = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await a.open(); await b.open()
     a.send({ type: "query", name: "listMyOrders", args: { userId: "alice" } })
     b.send({ type: "query", name: "listMyOrders", args: { userId: "bob" } })

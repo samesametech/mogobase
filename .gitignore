@@ -31,6 +31,9 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+# trial apps for PowerSync and the native generators
+/examples/
+
 # misc
 .DS_Store
 

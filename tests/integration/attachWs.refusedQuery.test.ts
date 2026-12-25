@@ -62,7 +62,7 @@ beforeAll(async () => {
 
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 50 })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -93,7 +93,7 @@ const results = (client: ReturnType<typeof createWsClient>) => client.inbox.filt
 
 describe("attachWs: a refused query keeps no watch", () => {
   it("a refused first run holds no subscription, and a write to the watched rows sends nothing", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "refusedQueryLedger", args: { org: "victim" } })
     const first = await client.waitFor((m) => m.type === "QueryResult")
@@ -108,7 +108,7 @@ describe("attachWs: a refused query keeps no watch", () => {
   })
 
   it("a legitimate subscription receives live updates over one shared stream", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "refusedQueryLedger", args: { org: "mine" } })
     expect((await client.waitFor((m) => m.type === "QueryResult")).data).toEqual([])
@@ -123,7 +123,7 @@ describe("attachWs: a refused query keeps no watch", () => {
   })
 
   it("a re-run refused after revocation tears the subscription down", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "refusedQueryLedger", args: { org: "mine" } })
     await client.waitFor((m) => m.type === "QueryResult" && m.success)
@@ -142,7 +142,7 @@ describe("attachWs: a refused query keeps no watch", () => {
   })
 
   it("a paginated re-run refused after revocation tears the subscription down", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "paginated-query", name: "refusedQueryLedgerPaged", args: { org: "mine" } })
     await client.waitFor((m) => m.type === "PaginatedQueryResult" && m.success)

@@ -37,7 +37,7 @@ beforeAll(async () => {
 
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws")
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -47,7 +47,7 @@ afterAll(async () => {
 
 describe("attachWs mutation frames", () => {
   it("refuses a mutation frame and names where it belongs", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "mutation", id: "m1", name: "wsRefusalProbe", args: {} })
 
@@ -66,7 +66,7 @@ describe("attachWs mutation frames", () => {
 
   it("still answers queries on the same socket", async () => {
     // The door closed is the mutation one only — live queries are what /ws is for.
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", id: "q1", name: "noSuchQuery", args: {} })
     const msg = await client.waitFor((m) => m.type === "QueryResult")

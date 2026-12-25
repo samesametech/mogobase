@@ -389,8 +389,12 @@ function decimalParts(text: string): { sign: number; digits: string; exp: number
   return { sign: m[1] === "-" ? -1 : 1, digits, exp }
 }
 
+// The driver stores a Buffer as a Binary of subtype 0, and answers with that.
+const plainBytes = (v: any): Uint8Array | undefined =>
+  v instanceof Uint8Array ? v : v._bsontype === "Binary" && v.sub_type === 0 && v.buffer instanceof Uint8Array ? v.buffer.subarray(0, v.position) : undefined
+
 export function deepEqual(a: any, b: any): boolean {
-  if (a === b) return true
+  if (a === b || Object.is(a, b)) return true // NaN is itself to MongoDB
   if (a == null || b == null) return false
   // Numbers by value across BSON types: Decimal128("5.0") is 5, and Decimal128("1.0") is Decimal128("1.00").
   const order = compareNumbers(a, b)
@@ -407,16 +411,19 @@ export function deepEqual(a: any, b: any): boolean {
   if (a instanceof RegExp || b instanceof RegExp) {
     return a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags
   }
+  const [x, y] = [plainBytes(a), plainBytes(b)]
+  if (x || y) return !!x && !!y && x.length === y.length && x.every((byte, i) => byte === y[i])
   if (typeof a._bsontype === "string" || typeof b._bsontype === "string") {
     if (a._bsontype !== b._bsontype) return false
     if (typeof a.equals === "function") return !!a.equals(b)
     return JSON.stringify(a.toJSON?.() ?? a) === JSON.stringify(b.toJSON?.() ?? b)
   }
+  for (const Kind of [Map, Set]) if (a instanceof Kind || b instanceof Kind) return a instanceof Kind && b instanceof Kind && deepEqual([...a], [...b])
   if (Array.isArray(a) !== Array.isArray(b)) return false
   const ka = Object.keys(a)
   const kb = Object.keys(b)
   if (ka.length !== kb.length) return false
-  return ka.every((k) => deepEqual(a[k], b[k]))
+  return ka.every((k) => Object.hasOwn(b, k) && deepEqual(a[k], b[k]))
 }
 
 // Pre-flight check for callers that want to fail fast rather than silently

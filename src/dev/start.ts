@@ -4,12 +4,12 @@ import path from "path"
 import fs from "fs"
 import ws from "@/server/ws"
 import { devHost } from "@/server/devHost"
-import { config } from "dotenv"
+import { loadEnv } from "@/server/loadEnv"
 
 const cwd = process.cwd()
 const mogobaseFolder = path.resolve(cwd, "./mogobase")
 
-config({ path: [path.join(cwd, ".env"), path.join(cwd, ".env.local")] })
+loadEnv()
 
 let server: any
 

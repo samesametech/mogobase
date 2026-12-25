@@ -33,18 +33,24 @@
 //     them and clients miss tombstones.
 
 import { copyHeaders } from "./headers"
-import type { Collection, Document } from "mongodb"
+import { Decimal128, type Collection, type Document } from "mongodb"
+import { toDecimal128 } from "@/db/decimal"
 
 import DB from "@/db"
 import { nestsLists } from "@/runtime/parseClientJson"
 import { createStreamHub, onChangeOrResync, type StreamHub } from "./streamHub"
 import { prefixFilterWithFullDocument, routeWatchInput } from "./watchInput"
 import { backoffDelay, STABLE_LIFE_MS } from "@/runtime/backoff"
+import { decodeDecimal128Deep, encodeDecimal128Patch, isDecimalString, plainDecimal, schemaHasDecimal128 } from "@/runtime/decimal"
+import { isPlainDocument, MAX_LEVELS, tooDeep } from "@/runtime/plainDocument"
+import { fromJson } from "@/runtime/wire"
+import { MAX_ROW_BYTES, sentBytes } from "./powersyncRow"
 import { claimOwnStream, openChangeStreamWatch, openHubStream, streamStarted, warnOwnStream, warnUnnarrowed } from "./changeStreamWatch"
 import type { OpenWatch } from "./liveQuery"
-import type { SyncDoc, SyncPushRow } from "@/client/sync-types"
+import { MAX_PULL_BATCH, type SyncDoc, type SyncPushRow } from "@/client/sync-types"
 import {
   getClientFields,
+  getModelZodSchema,
   isSyncEnabled,
   isTimeseries,
   latestModelDef,
@@ -458,6 +464,43 @@ function stripToAllowed(doc: any, model: string): any {
   return out
 }
 
+/** The row with its decimals as text, as handlers read them: as JSON, a Decimal128 is `{ $numberDecimal }`. */
+function readable(model: string, doc: any): any {
+  const schema = getModelZodSchema(model)
+  return schema && schemaHasDecimal128(schema) ? decodeDecimal128Deep(doc) : doc
+}
+
+// What MongoDB takes for no decimal (over 34 digits) stays as sent: thrown, it would hold up the client's every push.
+// `NaN` and `1E+60` are decimals only where the stored field has them, and an edit of another field sends them back.
+function decimalFor(field: any) {
+  let stored: Set<string> | undefined
+  return (text: string, value: any): any => {
+    if (typeof value !== "string" && typeof value !== "number") return value
+    const plain = typeof value === "number" ? plainDecimal(text) : text
+    if (!isDecimalString(plain) && !UNPLAIN_DECIMAL.test(plain)) return value
+    try {
+      const decimal = toDecimal128(plain)
+      return isDecimalString(plain) || (stored ??= decimalsIn(field)).has(keyOf(decimal)) ? decimal : value
+    } catch {
+      return value
+    }
+  }
+}
+
+/** How MongoDB spells a decimal that `v.decimal128()` refuses. */
+const UNPLAIN_DECIMAL = /^(NaN|-?Infinity|-?\d(\.\d+)?E[+-]\d+)$/
+
+// By its bytes: spelling out each decimal of a long list took five times as long. But NaN has many (the top bits say it is one).
+const keyOf = ({ bytes }: Decimal128) => ((bytes[15] & 0x7c) === 0x7c ? "NaN" : Buffer.from(bytes).toString("latin1"))
+
+/** The decimals in a stored value: real ones, not an object that a client made to look like one. */
+function decimalsIn(value: any, found = new Set<string>()): Set<string> {
+  if (value instanceof Decimal128) found.add(keyOf(value))
+  else if (Array.isArray(value)) for (const item of value) decimalsIn(item, found)
+  else if (isPlainDocument(value)) for (const key of Object.keys(value)) decimalsIn(value[key], found)
+  return found
+}
+
 /** The row without its keys that are paths (`"billing.plan"`): `$set` would write them where the transform did not look. */
 const withoutPaths = (doc: any): any =>
   Object.fromEntries(Object.entries(doc).filter(([key]) => !key.includes(".") && key !== "__proto__"))
@@ -473,9 +516,14 @@ function combineFilter(
   return { $and: [tsFilter, extra] }
 }
 
+// How long after its stamp a write may show (a commit, a retry, another server's clock) and still be pulled:
+// a pull's end answers a checkpoint this far behind the clock, and the next reads those seconds again.
+const LATE_WRITE_MS = 5_000
+
 export async function pullChanges(args: SyncPullOptions): Promise<{
   documents: SyncDoc[]
   checkpoint: number | null
+  heldCheckpoint?: number
 }> {
   const { model, checkpoint, extraFilter } = args
   requireSyncEnabled(model)
@@ -483,11 +531,12 @@ export async function pullChanges(args: SyncPullOptions): Promise<{
   // — slice(0, NaN) answered nothing, for ever — and 50.5 never equalled a batch's length, so a
   // group was never completed.
   const asked = nestsLists(args.batchSize) ? NaN : Math.floor(Number(args.batchSize ?? 200))
-  const batchSize = Number.isFinite(asked) ? Math.max(1, Math.min(asked, 1000)) : 200
+  const batchSize = Number.isFinite(asked) ? Math.max(1, Math.min(asked, MAX_PULL_BATCH)) : 200
 
   await DB.connect()
   const collection = DB.model(model)
   const since = parseCheckpoint(checkpoint)
+  const startedAt = Date.now()
 
   // Pull anything modified after `since`. We DO NOT filter on deletedAt:null —
   // tombstones must propagate. updatedAt is auto-stamped on every write
@@ -548,13 +597,15 @@ export async function pullChanges(args: SyncPullOptions): Promise<{
     for (const row of await find({ $and: [atLast, { _id: { $nin: docs.map((d) => d._id) } }] })) docs.push(row)
   }
 
-  const documents = docs.map(toSyncDoc)
+  const documents = docs.map((doc) => readable(model, toSyncDoc(doc)))
   // The last row's page key — what the reads select by — never 0 once a row is answered: 0 reads
   // as "from the start", and a batch of rows with no timestamp at all answered 0 — the next pull
   // read the same rows again, for ever.
   const lastTs = documents.length ? Math.max(last, 1) : checkpoint
-
-  return { documents, checkpoint: lastTs }
+  const held = startedAt - LATE_WRITE_MS
+  if (lastTs == null || lastTs <= held) return { documents, checkpoint: lastTs }
+  // A full batch's client asks on for the rows after it, and goes back to `heldCheckpoint` once it has them all.
+  return docs.length >= batchSize ? { documents, checkpoint: lastTs, heldCheckpoint: held } : { documents, checkpoint: held }
 }
 
 export async function pushChanges(args: SyncPushOptions): Promise<{
@@ -572,6 +623,7 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
 
   await DB.connect()
   const collection = DB.model(model)
+  const schema = getModelZodSchema(model)
 
   const conflicts: SyncDoc[] = []
   // The stored row as a pull would give it, to a client that may pull it.
@@ -579,7 +631,7 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
   const conflict = async (_id: any) => {
     if (pullable === undefined) pullable = await args.pullFilter!()
     const stored = pullable && (await collection.findOne(combineFilter({ _id }, pullable), { projection: buildProjection(model) }))
-    if (stored) conflicts.push(toSyncDoc(stored))
+    if (stored) conflicts.push(readable(model, toSyncDoc(stored)))
   }
 
   for (const row of incomingRows) {
@@ -618,7 +670,7 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
     // Strip → transform → strip-again. The double strip is defensive: a
     // transform that re-injects a server-only field would otherwise leak into
     // the merge below.
-    let next = stripToAllowed(getClientFields(model) ? incoming : withoutPaths(incoming), model)
+    let next = fromJson(schema, stripToAllowed(getClientFields(model) ? incoming : withoutPaths(incoming), model))
     if (transform) {
       // Either of a client's two marks deletes the row: a transform that reads one of them sees it.
       next.deletedAt = deletedAt
@@ -626,7 +678,7 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
       if (existing) next.createdAt = createdAt
       let refused = false
       try {
-        const result = await transform(next, existing)
+        const result = await transform(next, readable(model, existing))
         next = result ?? next
       } catch {
         refused = true
@@ -637,7 +689,26 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
         if (existing) await conflict(_id)
         continue
       }
-      next = stripToAllowed(next, model)
+      next = fromJson(schema, stripToAllowed(next, model))
+    }
+    const streamed = !!latestModelDef(model)?.streamWhere
+    // One such row would stop PowerSync's stream for everybody. A delete goes through, without the value.
+    const deep = streamed ? Object.keys(next).filter((name) => tooDeep(next[name])) : []
+    if (isTombstone) for (const name of deep) delete next[name]
+    else if (deep.length) {
+      logRefusal("sync", "push of a deep value", model, new Error(`nested more than ${MAX_LEVELS} levels, it would stop PowerSync's streams`))
+      if (existing) await conflict(_id)
+      continue
+    }
+    // A field at a time, each by what is stored in it.
+    for (const key of Object.keys(next)) Object.assign(next, encodeDecimal128Patch(schema, { [key]: next[key] }, decimalFor((existing as any)?.[key.split(".")[0]])))
+    if (streamed && !isTombstone) {
+      const row = { ...existing, ...next }
+      if (sentBytes(getClientFields(model) ?? Object.keys(row), row) > MAX_ROW_BYTES) {
+        logRefusal("sync", "push of a long row", model, new Error("over 15 MiB, PowerSync would take it from every device"))
+        if (existing) await conflict(_id)
+        continue
+      }
     }
 
     // Server owns timestamps. Storage values come from server clock, never

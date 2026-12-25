@@ -17,7 +17,8 @@ import path from "path"
 import { config as loadDotenv } from "dotenv"
 
 const cwd = process.cwd()
-loadDotenv({ path: [path.join(cwd, ".env"), path.join(cwd, ".env.local")] })
+// The first one wins, as in Next.js.
+loadDotenv({ path: [path.join(cwd, ".env.local"), path.join(cwd, ".env")] })
 
 // In production (next build --output=standalone), Next strips
 // next/dist/compiled/webpack/ from the traced node_modules. Loading next

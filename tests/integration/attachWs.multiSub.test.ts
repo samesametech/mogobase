@@ -31,7 +31,7 @@ beforeAll(async () => {
   })
   server = http.createServer()
   wss = attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 20 })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -53,7 +53,7 @@ const results = (client: any, sid: unknown) => client.inbox.filter((m: any) => m
 
 describe("attachWs: many subscriptions on one socket", () => {
   it("two subscriptions, one socket: each updates on its own writes, with its sid", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", sid: "A", name: "multiSub.rows", args: { org: "a" } })
     client.send({ type: "query", sid: "B", name: "multiSub.rows", args: { org: "b" } })
@@ -68,7 +68,7 @@ describe("attachWs: many subscriptions on one socket", () => {
   })
 
   it("the same filter twice: unsubscribing one keeps the other live (one hub stream, two subscribers)", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", sid: "A", name: "multiSub.rows", args: { org: "s" } })
     client.send({ type: "query", sid: "B", name: "multiSub.rows", args: { org: "s" } })
@@ -85,7 +85,7 @@ describe("attachWs: many subscriptions on one socket", () => {
   })
 
   it("a sibling whose re-run is refused ends alone; the default subscription (no sid) lives beside them", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "multiSub.rows", args: { org: "d" } })
     client.send({ type: "query", sid: "X", name: "multiSub.rows", args: { org: "x" } })

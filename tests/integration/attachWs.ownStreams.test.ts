@@ -36,8 +36,8 @@ beforeAll(async () => {
   client = (await connectTestMongo()).client
   server = http.createServer()
   wss = attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 10, maxOwnStreams: 2 })
-  await new Promise<void>((res) => server.listen(0, res))
-  tab = createWsClient(`ws://localhost:${(server.address() as AddressInfo).port}/ws`)
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
+  tab = createWsClient(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`)
   await tab.open()
 })
 

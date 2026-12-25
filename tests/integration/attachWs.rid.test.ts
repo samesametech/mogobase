@@ -29,7 +29,7 @@ beforeAll(async () => {
   })
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 50 })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -47,7 +47,7 @@ const results = (client: ReturnType<typeof createWsClient>) => client.inbox.filt
 
 describe("attachWs: rid", () => {
   it("rides the answer, the re-runs, a re-ask's answer, and a refusal", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "ridRows", args: {}, rid: "q1" })
     expect((await client.waitFor((m) => m.type === "QueryResult")).rid).toBe("q1")
@@ -65,7 +65,7 @@ describe("attachWs: rid", () => {
   })
 
   it("a client that sends no rid sees frames without one", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "ridRows", args: {} })
     await client.waitFor((m) => m.type === "QueryResult")

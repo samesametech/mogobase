@@ -20,7 +20,7 @@ beforeAll(async () => {
   attachMogobaseWebSocket(server, "/ws", {
     syncPolicy: () => ({ allow: true, filter: { userId: "u1" } }),
   })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -36,7 +36,7 @@ beforeEach(async () => {
 
 describe("attachWs: sync subscribe + pull + push", () => {
   it("sync-subscribe receives sync-stream on matching insert, ignores non-matching", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "sync-subscribe", models: ["messages_syncws"] })
     await new Promise((r) => setTimeout(r, 500))
@@ -67,7 +67,7 @@ describe("attachWs: sync subscribe + pull + push", () => {
       { _id: "a" as any, text: "mine", userId: "u1", createdAt: 1, updatedAt: 1, deletedAt: null },
       { _id: "b" as any, text: "theirs", userId: "u2", createdAt: 1, updatedAt: 2, deletedAt: null },
     ])
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "sync-pull", model: "messages_syncws", checkpoint: null })
     const r = await client.waitFor((m) => m.type === "SyncPullResult")
@@ -76,7 +76,7 @@ describe("attachWs: sync subscribe + pull + push", () => {
   })
 
   it("sync-push round-trips and conflicts surface", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({
       type: "sync-push",
@@ -95,9 +95,9 @@ describe("attachWs: sync with no syncPolicy (4.3.0)", () => {
   it("is refused: no pull, no write, no stream", async () => {
     const bare = http.createServer()
     const wss = attachMogobaseWebSocket(bare, "/ws")
-    await new Promise<void>((res) => bare.listen(0, res))
+    await new Promise<void>((res) => bare.listen(0, "127.0.0.1", res))
     await DB.model("messages_syncws").insertOne({ _id: "kept" as any, text: "secret", userId: "u1" })
-    const client = createWsClient(`ws://localhost:${(bare.address() as AddressInfo).port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${(bare.address() as AddressInfo).port}/ws`)
     await client.open()
     client.send({ type: "sync-subscribe", models: ["messages_syncws"] })
     client.send({ type: "sync-pull", model: "messages_syncws", checkpoint: null })

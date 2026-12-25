@@ -14,6 +14,9 @@ const CLUSTER_ERROR_NAMES = new Set([
   "PoolClearedOnNetworkError",
 ])
 
+/** By name: another library's error may have one of MongoDB's codes. */
+export const isMongoError = (err: any): boolean => /^(Mongo|PoolCleared)/.test(err?.name)
+
 export function isClusterError(err: any): boolean {
   if (!err) return false
   if (CLUSTER_ERROR_NAMES.has(err.name)) return true

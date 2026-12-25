@@ -50,6 +50,11 @@ export type ModelOptions = {
   // `sync: true` throw. Independent from `clientFields` so models can be
   // online-only with field filtering, or sync-enabled without restrictions.
   sync?: boolean
+  // Which rows a native client gets: its stream's WHERE (`userId = auth.user_id()`) or "everyone".
+  // Without it, none. Reads only: writes are the sync policy's (see the native guide).
+  streamWhere?: string
+  // SQLite indexes on the device, each written as the ORDER BY it serves: "done, createdAt DESC".
+  deviceIndexes?: string[]
   // Opt-in to runtime input validation on writes. When true, the autoStamp
   // wrapper validates insert/update payloads against the model's zod schema
   // and rejects on type mismatch. Default false.
@@ -84,6 +89,8 @@ export type ModelDef = {
   indexSpecs?: IndexDescription[]
   clientFields?: string[]
   sync?: boolean
+  streamWhere?: string
+  deviceIndexes?: string[]
   dbValidation?: boolean
   timeseries?: TimeseriesOptions
   stampIndexes?: ModelOptions["stampIndexes"]

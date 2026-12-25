@@ -4,6 +4,7 @@ import z4 from "zod/v4"
 import {
   decimal128,
   isDecimal128Schema,
+  decimal128Paths,
   schemaHasDecimal128,
   encodeDecimal128,
   encodeDecimal128Patch,
@@ -153,6 +154,19 @@ describe("decodeDecimal128Deep (schema-agnostic read)", () => {
     expect(out.rows[0].cut).toBe("1.50")
     expect(out.name).toBe("keep")
     expect(out.n).toBe(3)
+  })
+
+  it("ends in a schema that holds itself, and still finds what is beside it", () => {
+    const Node: any = z4.object({ get kids() { return z4.array(Node) }, cost: decimal128() })
+    const Plain: any = z4.object({ get next() { return Plain.optional() } })
+    expect(schemaHasDecimal128(z4.object({ root: Node }))).toBe(true)
+    expect(schemaHasDecimal128(z4.object({ root: Plain }))).toBe(false)
+    expect(decimal128Paths(z4.object({ a: Node, b: Node }))).toEqual(["a.cost", "b.cost"])
+  })
+
+  it("spells out a small or a large one, which MongoDB writes with an exponent", () => {
+    const spelled = { "0E-8": "0.00000000", "1.2E-7": "0.00000012", "-1.23E+4": "-12300", "1E+3": "1000", "0.5E+3": "500", "0.05E+1": "0.5", "0E+3": "0", "1E+40": `1${"0".repeat(40)}`, "1E+41": "1E+41", "1E-6000": "1E-6000", "1E+500000000": "1E+500000000", "1E-500000000": "1E-500000000", "12.50": "12.50", NaN: "NaN" }
+    for (const [stored, text] of Object.entries(spelled)) expect(decodeDecimal128Deep(make(stored))).toBe(text)
   })
 
   it("keeps a stored key named __proto__ a plain field", () => {

@@ -87,7 +87,7 @@ beforeAll(async () => {
 
   server = http.createServer()
   attachMogobaseWebSocket(server, "/ws", { refetchDebounceMs: 50 })
-  await new Promise<void>((res) => server.listen(0, res))
+  await new Promise<void>((res) => server.listen(0, "127.0.0.1", res))
   port = (server.address() as AddressInfo).port
 })
 
@@ -111,7 +111,7 @@ const frames = (client: ReturnType<typeof createWsClient>, type: string) => clie
 
 describe("attachWs: a watch built from data the handler read follows that data", () => {
   it("query: a member who joined later wakes the subscription with their post", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "rwTeamPosts", args: { team: "t1" } })
     await client.waitFor((m) => m.type === "QueryResult" && m.success)
@@ -135,7 +135,7 @@ describe("attachWs: a watch built from data the handler read follows that data",
   })
 
   it("paginated: the same, for a paginated subscription", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "paginated-query", name: "rwTeamPostsPaged", args: { team: "t1", paginationOpts: { limit: 10 } } })
     await client.waitFor((m) => m.type === "PaginatedQueryResult" && m.success)
@@ -152,7 +152,7 @@ describe("attachWs: a watch built from data the handler read follows that data",
   })
 
   it("an unchanged watch stays open across re-runs; a changed one is replaced, not added", async () => {
-    const client = createWsClient(`ws://localhost:${port}/ws`)
+    const client = createWsClient(`ws://127.0.0.1:${port}/ws`)
     await client.open()
     client.send({ type: "query", name: "rwTeamPostsOwnStream", args: { team: "t1" } })
     await client.waitFor((m) => m.type === "QueryResult" && m.success)

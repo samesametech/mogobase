@@ -3,7 +3,7 @@ import { parseClientJson } from "@/runtime/parseClientJson"
 const refuse = (status: number, why: string) => ({ refused: new Response(why, { status }) })
 
 /** A POST's JSON, or the answer that refuses it: for the routes a browser's cookies reach. */
-export async function readJson(request: Request, maxBytes = 1024 * 1024): Promise<{ body: any; refused?: undefined } | { refused: Response; body?: undefined }> {
+export async function readJson(request: Request, maxBytes = 1024 * 1024): Promise<{ body: any; refused?: undefined; empty?: undefined } | { refused: Response; body?: undefined; empty?: boolean }> {
   // The one type another site's page cannot send with its visitor's cookies unless the server grants it (a preflight).
   if (!/^application\/json\s*(;|$)/i.test(request.headers.get("content-type") ?? "")) return refuse(415, "Content-Type must be application/json")
   if (Number(request.headers.get("content-length")) > maxBytes) return refuse(413, "Body too long")
@@ -23,5 +23,5 @@ export async function readJson(request: Request, maxBytes = 1024 * 1024): Promis
     const body = parseClientJson(new TextDecoder().decode(Buffer.concat(parts)))
     if (body && typeof body === "object") return { body }
   } catch {}
-  return refuse(400, "Invalid JSON")
+  return { ...refuse(400, "Invalid JSON"), empty: !size }
 }

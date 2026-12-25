@@ -35,7 +35,7 @@ export async function syncPullFrame(
     if (!decision.allow) throw new Error("Forbidden")
     const { checkpoint, batchSize } = JSON.parse(raw)
     const rs = await pullChanges({ model, checkpoint: checkpoint ?? null, batchSize, extraFilter: decision.filter })
-    return { type: "SyncPullResult", model, documents: rs.documents, checkpoint: rs.checkpoint }
+    return { type: "SyncPullResult", model, ...rs }
   } catch (error) {
     return pullFailedFrame(JSON.parse(raw), formatError(error))
   }
