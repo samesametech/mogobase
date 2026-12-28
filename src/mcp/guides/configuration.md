@@ -8,6 +8,8 @@ differ, rather than accept or copy every default.
 
 ## Environment variables
 
+`mogobase dev`, `mogobase generate` and the `server.ts` that `mogobase install` writes read `.env.local`, then `.env`: the first to set a variable wins, as in Next.js, and the host's own environment wins over both (4.5.0; before, `.env` won over `.env.local`, and it still does in a `server.ts` copied earlier: upgrading guide, 4.5.0, B2).
+
 | Variable | Default | Used by |
 | --- | --- | --- |
 | `MONGO_URI` | `mongodb://localhost:27017` | `DB.connect()`, and a `registerDatabase` alias without `uri`. Put the driver's `maxPoolSize` here (`?maxPoolSize=300`) — its own default is **100**, and every change stream holds one connection (see the scaling guide). |
@@ -125,9 +127,9 @@ An upload is at most 500 writes and 16 MiB (fixed). `mogobase generate swift|kot
 | `dbName` | `mogobase` | The offline database's name. |
 | `syncOptions.wsUrl` | the page's origin + `/ws` | |
 | `syncOptions.models` | every collection defined on the client DB | |
-| `syncOptions.batchSize` | `200` | Rows per pull / push (the server caps a pull at 1000, a push at 500). |
+| `syncOptions.batchSize` | `200` | Rows per pull / push (the server caps a pull at 1000, a push at 500; more go in several). |
 | `syncOptions.getAuth` | none | Extra headers for `sync-subscribe` (the handshake's headers are what the server checks). |
-| `syncOptions.conflictResolver` | server wins | |
+| `syncOptions.conflictResolver` | server wins | `(model, local, remote) => row`: asked when the server's row is newer than the one edited; what it returns is stored on both sides (4.5.0). Give one that merges where people edit the same rows, or have two tabs of an RxDB app open. It must not throw for good, and takes the fields the policy's `transform` sets from `remote` (sync guide, "Conflict resolution"). |
 | reconnect | 0.5–1 s, then up to 15–30 s: each wait random between half and all of 1 s doubling to 30 s (the sync engines: at most 3 s, as 4.1's fixed 3 s) | Every client socket (the hooks' and both sync engines'). A socket up 10 s forgets its failures. Offline: waits for the network, trying anyway at the longest wait (navigator.onLine can be wrong). A new live query makes a waiting tab socket try at once. Back online or a session change: at once; back in view: at once, at most once a second. They re-subscribe (sync also pulls) on their own. |
 
 ## Fixed internals (not settable; here so their effects are not a surprise)
@@ -141,6 +143,8 @@ An upload is at most 500 writes and 16 MiB (fixed). `mogobase generate swift|kot
 | Backed-up socket poll | every 100 ms |
 | Requests of one socket waiting for an answer | 256, or `maxPayload` in all, past which the socket is read no further until some are answered |
 | Sync pulls and pushes of one socket at once | 4 |
+| How late after its stamp a write may show and still be pulled (4.5.0) | 5 s: a pull's last answer holds its checkpoint that far behind the clock, so those seconds' rows come again |
+| A row pushed to a model with a `streamWhere` (4.5.0) | at most 20 levels deep and 15 MiB, which is what PowerSync takes. Past it an edit is a conflict; a new row is not stored and the client is not told: the server's log says so, once per model |
 | An owner's frame, at a relay | 32 MiB; a longer one ends the connection |
 | Index build retries after a cluster failure | 15 s, 30 s, 1 min, 2 min, 4 min, each ±25% |
 | `indexReport` listings in parallel | 8 |

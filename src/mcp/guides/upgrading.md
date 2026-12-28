@@ -3,9 +3,23 @@
 What changes in each release, and how to find and fix (or adopt) each change in an app: every breaking change of
 a major, and the optional steps of a minor. Written to be followed step by step by the app's AI agent.
 
-## 4.4.1 → next (unreleased): decimals in plain digits; `.env.local` over `.env`; sync keeps decimals and dates; native apps (trial)
+## 4.4.1 → 4.5.0: decimals in plain digits; `.env.local` over `.env`; sync keeps decimals and dates; native apps (trial)
 
-Seven checks: B1 for an app with `v.decimal128()` fields, B2 for one with a variable in both `.env` and `.env.local`, B3 for one that syncs a model with a `v.decimal128()` or a `v.date()`, B4 for one with a sync client of its own, B5 for a `conflictResolver` on WatermelonDB, B6 for one on RxDB, B7 for an app with a sync client of its own that pushes. Native apps are optional: `mogobase://guide/native`.
+`npm i mogobase@^4.5.0`. No API is removed or renamed, and no file that `mogobase install` copied has to change but, where B2 applies, `server.ts`. An app that comes from 4.4.0 also takes the 4.4.1 section below.
+
+Find the app's rows, and do only those:
+
+| The app | Checks |
+|---|---|
+| is online only (no `sync`, no `clientDB`) | B1, B2 |
+| has a `v.decimal128()` field | B1 |
+| has a variable in both `.env` and `.env.local` | B2 |
+| syncs a model with a `v.decimal128()` or a `v.date()` | **B3: servers first, then a repair of stored rows** |
+| gives a `conflictResolver` | B5 on WatermelonDB, B6 on RxDB |
+| has a sync client of its own (not mogobase's) | B4, B7 (optional) |
+| is to have a Swift or Kotlin app | A1 (optional) |
+
+**A1. Native apps over PowerSync (optional, a trial).** `mogobase generate` writes a typed Swift or Kotlin client from the models, and `mogobase/server/powersync` stores what the apps write: `mogobase://guide/native`. Nothing of it runs in an app that does not use it, and no dependency is added.
 
 **B1. A decimal is read back without an exponent.** MongoDB writes some as `0E-8` or `1E+3`; handlers now read `0.00000000` and `1000` (an exponent past 40 either way stays). The number is the same, and so is what is stored.
 - Find: `rg -n 'decimal128' --glob '!node_modules'`, then code that compares, caches or keys by such a field's text.
@@ -19,6 +33,8 @@ Seven checks: B1 for an app with `v.decimal128()` fields, B2 for one with a vari
 
 **B3. Sync stores a `v.decimal128()` as a Decimal128 and a `v.date()` as a Date.** Until now a web client's push stored a decimal as text or as `{ "$numberDecimal": "12.5" }`, and a date as text. Rows stored so stay so until repaired, and new ones no longer match a query written for text. The policy's `transform` now sees a `Date` and a decimal's text, in the row and in `existing`.
 - Find: each `defineModel` with `sync: true` whose schema has `v.date()` or `v.decimal128()`, then for each such field `db.orders.countDocuments({ price: { $type: ["string", "object"] } })` and `db.orders.countDocuments({ due: { $type: "string" } })`; code and transforms that take such a date for text (`.slice(0, 10)`, a comparison with a string, a transform that parses it).
+- Leave out a decimal that mogobase cannot see and keeps as text: behind `.refine()`, `.describe()` or another check put on the `v.decimal128()` itself, or in a union, a record, a tuple, a `v.lazy()`, an intersection or a transform (`.optional()`, `.nullable()`, `.default()` and `.readonly()` are fine). Repaired, it would reach clients as an object, or be stored as text again by their next push. Change its schema first: `v.decimal128()`, or `v.decimal128().nullable()` for a union with null, with the check in the handler and the `transform`.
+- A date in a union goes back to text with the next push: write `v.date().nullable()` first.
 - Fix: upgrade the servers first, then repair the rows, with a new stamp so that clients pull them (MongoDB 5.0+; in chunks by `_id` on a large collection). A value that is no decimal or date (`"NaN"`, or a number of more than 34 digits, which MongoDB would round, too) stays as it is. **A field inside a list needs `inList`**: given the path `$lines.cost` itself, the update would write the whole list of costs into every item.
 
 ```js
@@ -34,6 +50,8 @@ db.orders.updateMany({ prices: { $elemMatch: { $type: ["string", "object"] } } }
 // lines: v.array(v.object({ cost: v.decimal128() })); a list within a list needs a $map of its own around this
 db.orders.updateMany({ lines: { $elemMatch: { cost: { $type: ["string", "object"] } } } }, [{ $set: { lines: inList("$lines", "cost", toDecimal), ...stamp } }])
 ```
+
+  Run it when the clients have pushed what they hold: the new stamp makes a repaired row newer than an edit of it that a device has not sent yet, and without a `conflictResolver` that edit is lost.
 
   Browsers keep a decimal they pulled before as an object until its row is pulled again. If there are many, change the provider's `dbName` once the clients have pushed what they hold: a new store pulls everything. Dates that an RxDB store saved as `{}` cannot be brought back.
 - Verify: the counts are 0, but for values that are no decimal or date; a row edited in the browser keeps its decimal and its date in MongoDB.

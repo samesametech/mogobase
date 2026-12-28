@@ -144,6 +144,8 @@ of any text over 200 characters after its leading zeros (`Not a decimal`, 4.4.1)
 To refuse a long text as `Invalid args` instead, write `v.decimal128().max(40)`
 in the handler's args (35 to 40 digits still get the driver's error); not in the
 model, where a field with `.max()` is kept as text.
+A read gives plain digits: a value MongoDB spells `0E-8` or `1E+3` is `0.00000000`
+and `1000` (4.5.0; an exponent past 40 either way stays).
 Models with no `decimal128` field pay zero codec overhead.
 
 ## Indexes

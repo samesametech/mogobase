@@ -35,6 +35,7 @@ You write handlers once, with plain MongoDB driver calls. On the server they run
 - **Offline mode (opt-in).** The same handlers run in the browser against RxDB (IndexedDB) or WatermelonDB (LokiJS). Both are optional peer dependencies: an online-only app installs neither.
 - **Local-first sync (opt-in).** Reads and writes go to the local store while a background engine replicates it with MongoDB over `/ws`. Writes made offline are pushed when the connection is back.
 - **Sync security.** Only models declared `sync: true` can sync. A `SyncPolicy` decides every pull, push and stream, and sync is refused without one. `clientFields` keeps server-only fields off the client, timestamps are the server's, and a push carries at most 500 rows.
+- **Native apps (trial).** `mogobase generate` writes a typed Swift or Kotlin client from your models: the app reads and writes its own SQLite, live, and PowerSync syncs it with MongoDB. See the [native guide](src/mcp/guides/native.md).
 - **One server.** A custom Next.js `server.ts` serves your app and the mogobase WebSocket.
 - **MongoDB-native.** A thin layer over the official driver: no ORM, no query language of its own.
 - **AI-assistant ready.** `mogobase mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server with guides, setup checks and scaffolding.

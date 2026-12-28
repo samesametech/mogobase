@@ -70,16 +70,18 @@ Caveats:
 - Messages carry the full post-mutation record so the receiver never needs to re-read; deletions (soft or hard) carry either the updated doc with `deletedAt` set or the id.
 - A tab opened after a peer tab already mutated will read the current state from IndexedDB on boot (no replay needed).
 
-## Writes go through the online handler, reads go local
+## Reads and writes both go to the local store
 
 The pattern is:
 
-- **`useMutation`**: in offline mode, runs the mutation handler against `clientDB`, which writes to the local store. When the app comes back online, write-reconciliation with the server is the consumer's responsibility (mogobase does not ship sync). Common pattern: keep an outgoing-ops log and replay via an online mutation.
+- **`useMutation`**: in offline mode, runs the mutation handler against `clientDB`, which writes to the local store. Nothing is sent to the server from there. For an app whose writes are to reach MongoDB, use sync mode (`online` and `sync`, `mogobase://guide/sync`): it writes to the same local store and pushes in the background, what was written offline too.
 - **`useQuery`**: in offline mode, runs the handler against `clientDB` and re-runs on `observeChanges`.
 
 ## Filters
 
 Both adapters expose Mongo-shaped filter methods (`find`, `findOne`, `insertOne`, `updateOne`, `deleteOne`, etc.) so handler code is identical in online and offline mode. A handler written against `db.model("todos").find({ done: false })` runs on both sides.
+
+Both stores keep JSON, so a `v.date()` is its ISO text there and a `v.decimal128()` its decimal text. A handler may write a `Date` and filter with one (`{ due: { $lt: new Date() } }`), but reads text back. A decimal sorts by value in `MongoPaging` on both; in a filter, WatermelonDB compares it with a number (`{ amount: { $gt: 10 } }`) by value, where RxDB finds no row. Both compare it with a text as text (`"9.50"` is over `"12.50"`). So give WatermelonDB a number, and on RxDB filter in the handler after the read.
 
 ## When offline is over-engineered
 

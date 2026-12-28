@@ -265,13 +265,13 @@ mogobase setup uses. Message types:
 
 A pull answers the rows changed after `checkpoint` (a numeric `updatedAt`), oldest first, at most `batchSize` (capped at 1000) — except that a batch never ends inside a group of rows sharing one `updatedAt`: the rest of that group comes in the same answer, past `batchSize`. A soft `deleteMany` stamps every row it deletes with one `updatedAt`, and a batch cut inside the group lost the rest of it for good (the next pull asks for rows after the checkpoint). A client keeps pulling while an answer is full (`documents.length >= batchSize`); one that stops at exactly `batchSize` must use `>=`. So a soft `deleteMany` of 100 000 rows is one pull answer of 100 000 tombstones for every client — and a client that pulls while such a write is still being applied, more than 5 s after it began (see below), never gets the rest. Delete very large sets in chunks of a few thousand rows (by `_id` range), each chunk a separate `deleteMany`: each write is then short, and each pull answer small.
 
-**A write that shows late is not missed**, up to 5 s: a transaction's commit, a retry on a new primary, or a server whose clock is behind makes a row visible after others with a later stamp were pulled. So the answer that ends a pull (one that is not full, or empty) has a checkpoint at least 5 s behind the server's clock, and the next pull brings the rows of those seconds again. The bundled clients leave alone what they have. A client of your own:
+**A write that shows late is not missed**, up to 5 s: a transaction's commit, a retry on a new primary, or a server whose clock is behind makes a row visible after others with a later stamp were pulled. So (4.5.0) the answer that ends a pull (one that is not full, or empty) has a checkpoint at least 5 s behind the server's clock, and the next pull brings the rows of those seconds again. The bundled clients leave alone what they have. A client of your own:
 - does not apply a row again that it applied as it is: a tombstone would delete a row made anew since;
 - keeps the checkpoint of an empty answer too;
 - on a full answer goes on from `checkpoint`, and remembers the first `heldCheckpoint` it is given (a full answer has one if it reaches into those seconds). Once the pull ends, it goes on next time from the lower of the two: a page asked for late would otherwise go past a write that showed in between;
 - asks for at most 1000 rows, or it takes a full answer for the last one.
 
-**An edit made right after another of the same row** is a further edit, not a conflict: a push's answer names the rows it stored and the `updatedAt` the server gave each (`stored`). A client of your own sends the next edit of such a row with that `updatedAt`, in `assumedMasterState` or, without one, in `newDocumentState` where its own clock is behind it. Known limit: the bundled clients keep these in memory, so an edit made in the moment after a reload, in another tab, or after the connection dropped with a push stored but not answered, before the row was pulled back, still loses to the row's own last push.
+**An edit made right after another of the same row** is a further edit, not a conflict: a push's answer names the rows it stored and the `updatedAt` the server gave each (`stored`, 4.5.0). A client of your own sends the next edit of such a row with that `updatedAt`, in `assumedMasterState` or, without one, in `newDocumentState` where its own clock is behind it. Known limit: the bundled clients keep these in memory, so an edit made in the moment after a reload, in another tab, or after the connection dropped with a push stored but not answered, before the row was pulled back, still loses to the row's own last push.
 
 Rows whose `updatedAt` is a Date (an import's, or a caller's `new Date()`), and rows with no `updatedAt` but a numeric `createdAt` (written before sync), are pulled in order with the rest. Rows a pull cannot page — a string `updatedAt`, a `createdAt` that is not a number with no `updatedAt`, or no timestamp at all — come only in a client's first pull, ahead of the rest and at most one batch of them: the server warns once per model (`<model> has rows sync cannot page`). Stamp them before enabling sync, with the time of the fix — stamped with their own old date, a client whose checkpoint is already past it would never pull them — in chunks, so no pull answer carries them all (MongoDB 4.2+):
 
@@ -343,7 +343,9 @@ A policy `transform` that throws also produces a conflict: the client's write
 is rejected without modifying storage, and the stored row is returned if the
 client may pull it. So is a value nested more than 20 levels deep, and a row
 whose client fields pass 15 MiB, in a model with a `streamWhere` (native apps
-read it); the server logs each once per model. A delete is stored all the same,
+read it); the server logs each once per model. A new row refused so has no stored
+row to answer with: it is in neither `conflicts` nor `stored`, and stays on the
+device alone. A delete is stored all the same,
 without the deep value.
 
 To customize on the client:

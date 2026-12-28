@@ -182,6 +182,27 @@ Throwing inside `transform` is the kill switch: the row is treated as a
 conflict and storage is not touched. The client gets the stored version if it
 may pull it.
 
+## Sync: a decimal is `{ "$numberDecimal": … }`, or a date in MongoDB is text
+
+Rows a web client pushed before 4.5.0 were stored so, and stay so until repaired: queries by number or by `Date` miss them. Upgrade the servers, then run the repair in the upgrading guide (4.4.1 → 4.5.0, B3).
+
+Where new rows still come as text, the schema hides the type: a date in a union (write `v.date().nullable()`, not `v.union([v.date(), v.null()])`), or a decimal behind `.refine()` (sync guide, "Decimals and dates"). Change the schema before the repair. For a decimal there is no other way: write a plain `v.decimal128()` and put its check in the handler and the policy's `transform`. A Decimal128 stored in a field whose schema hides it reaches the browser as `{ "$numberDecimal": … }` again, or is stored as text by its next push.
+
+## Sync: of two quick edits the last one is lost
+
+- Before 4.5.0 this happened in one tab too: upgrade the server and the client.
+- With two tabs of an RxDB app open, give `syncOptions` a `conflictResolver` that merges (sync guide, "Conflict resolution").
+
+## Sync: the same row is pushed again and again
+
+- WatermelonDB with a `conflictResolver`, before 4.5.0: upgrade.
+- An RxDB app open in two tabs whose `conflictResolver` returns `local`, or takes from it a field that the policy's `transform` sets: take that field from `remote`.
+- A push that fails (a unique index, E11000) is sent again until the row is mended. The server does not log it: read `error` in the `SyncPushResult` frames of `/ws`, in the browser's network tab.
+
+## A variable in `.env.local` is ignored
+
+A `server.ts` copied before 4.5.0 lets `.env` win. Put `.env.local` first in its `loadDotenv` call (upgrading guide, 4.4.1 → 4.5.0, B2).
+
 ## Mutation throws `[mogobase] Validation failed for <model>.<op>`
 
 The model has `dbValidation: true` and the payload didn't match the zod
