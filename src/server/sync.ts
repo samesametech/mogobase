@@ -464,10 +464,9 @@ function stripToAllowed(doc: any, model: string): any {
   return out
 }
 
-/** The row with its decimals as text, as handlers read them: as JSON, a Decimal128 is `{ $numberDecimal }`. */
-function readable(model: string, doc: any): any {
-  const schema = getModelZodSchema(model)
-  return schema && schemaHasDecimal128(schema) ? decodeDecimal128Deep(doc) : doc
+/** Gives a row its decimals as text, as handlers read them: as JSON, a Decimal128 is `{ $numberDecimal }`. Made once for many rows. */
+function readableRows(schema: any): (doc: any) => any {
+  return schema && schemaHasDecimal128(schema) ? decodeDecimal128Deep : (doc) => doc
 }
 
 // What MongoDB takes for no decimal (over 34 digits) stays as sent: thrown, it would hold up the client's every push.
@@ -597,7 +596,8 @@ export async function pullChanges(args: SyncPullOptions): Promise<{
     for (const row of await find({ $and: [atLast, { _id: { $nin: docs.map((d) => d._id) } }] })) docs.push(row)
   }
 
-  const documents = docs.map((doc) => readable(model, toSyncDoc(doc)))
+  const readable = readableRows(getModelZodSchema(model))
+  const documents = docs.map((doc) => readable(toSyncDoc(doc)))
   // The last row's page key — what the reads select by — never 0 once a row is answered: 0 reads
   // as "from the start", and a batch of rows with no timestamp at all answered 0 — the next pull
   // read the same rows again, for ever.
@@ -625,6 +625,7 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
   await DB.connect()
   const collection = DB.model(model)
   const schema = getModelZodSchema(model)
+  const readable = readableRows(schema)
 
   const conflicts: SyncDoc[] = []
   const stored: { _id: string; updatedAt: number }[] = []
@@ -633,7 +634,7 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
   const conflict = async (_id: any) => {
     if (pullable === undefined) pullable = await args.pullFilter!()
     const row = pullable && (await collection.findOne(combineFilter({ _id }, pullable), { projection: buildProjection(model) }))
-    if (row) conflicts.push(readable(model, toSyncDoc(row)))
+    if (row) conflicts.push(readable(toSyncDoc(row)))
   }
 
   for (const row of incomingRows) {
@@ -680,7 +681,7 @@ export async function pushChanges(args: SyncPushOptions): Promise<{
       if (existing) next.createdAt = createdAt
       let refused = false
       try {
-        const result = await transform(next, readable(model, existing))
+        const result = await transform(next, readable(existing))
         next = result ?? next
       } catch {
         refused = true

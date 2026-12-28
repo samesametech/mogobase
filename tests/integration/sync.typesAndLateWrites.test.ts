@@ -7,7 +7,7 @@ import { Decimal128, type MongoClient } from "mongodb"
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanCollections, connectTestMongo, getTestMongoUri } from "../helpers/mongo"
 import DB from "@/db"
-import { defineModel } from "@/runtime/models"
+import { defineModel, getModelZodSchema } from "@/runtime/models"
 import { fromJson } from "@/runtime/wire"
 import { attachMogobaseWebSocket } from "@/server/attachWs"
 import { v } from "@/server/handlers"
@@ -79,6 +79,22 @@ describe("a decimal and a date", () => {
     await push(PRICED, { ...pulled, title: "two", updatedAt: Date.now() })
     expect(await col(PRICED).findOne({ _id: "a" as any })).toMatchObject({ title: "two", price: stored.price, due, lines: [{ cost: Decimal128.fromString("0.00000000"), at: due }] })
     expect(await col(PRICED).countDocuments({ price: { $gt: 12 }, due: { $lte: due } })).toBe(1)
+  })
+
+  it("costs a pull one look at the schema, not one for each row", async () => {
+    const schema: any = getModelZodSchema(PRICED)
+    const shape = schema.shape
+    let looks = 0
+    // Not a spy: zod puts a value of its own in place of the getter it finds.
+    Object.defineProperty(schema, "shape", { configurable: true, get: () => (looks++, shape) })
+    try {
+      await col(PRICED).insertMany(Array.from({ length: 50 }, (_, i) => ({ _id: `r${i}` as any, ...stored, updatedAt: 1000 + i, createdAt: 1000, deletedAt: null })))
+      expect((await pullChanges({ model: PRICED, checkpoint: null })).documents).toHaveLength(50)
+      expect(looks).toBeGreaterThan(0)
+      expect(looks).toBeLessThan(10)
+    } finally {
+      Object.defineProperty(schema, "shape", { configurable: true, writable: true, value: shape })
+    }
   })
 
   for (const name of ["rxdb", "watermelon"] as const)
