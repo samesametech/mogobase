@@ -1,10 +1,18 @@
-# Offline Backends: RxDB vs WatermelonDB
+# Offline Backends: RxDB and WatermelonDB (deprecated)
+
+**Both are deprecated.** In the browser, offline mode and local-first sync run on one of them, so don't add either mode to an app that has neither, and don't move an app from one store to the other.
+
+- An app that uses one keeps working: nothing is removed in 4.x, no code has to change now, and no date is set for the removal. Don't remove it from an app unasked.
+- A native app (Swift, Kotlin) uses PowerSync over its own SQLite: `mogobase://guide/native` (trial).
+- In the browser mogobase has no replacement yet: use online mode. If a web app must work offline, say so to its owner and let them decide.
+
+The rest of this guide is for apps that already use one.
 
 Both backends implement the same interface: `connect(dbName)`, `defineModel(name, schema?, indexes?)`, `model(name)`, `observeChanges(name)`, default-exported singleton.
 
 Both packages are **optional peer dependencies**. An online-only consumer installs neither. An offline consumer installs only the one they pass to `<MogobaseProvider clientDB={…}>`.
 
-Which to pick:
+How they differ:
 
 | Concern | RxDB | WatermelonDB |
 |---|---|---|
@@ -17,7 +25,7 @@ Which to pick:
 | Bundle size | Larger | Smaller per table |
 | Writes | Per-document | Per-record, batched-capable |
 
-**Default**: RxDB. Pick WatermelonDB when you need its strengths (React Native, very large local datasets).
+`mogobase/client-db` is RxDB.
 
 ## Selecting the backend
 

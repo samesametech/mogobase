@@ -48,7 +48,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 }
 ```
 
-## Online + offline (RxDB, default backend)
+## Online + offline (RxDB, deprecated)
 
 ```tsx
 "use client"
@@ -85,7 +85,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
 
 Install: `yarn add rxdb`.
 
-## Online + offline (WatermelonDB)
+## Online + offline (WatermelonDB, deprecated)
 
 ```tsx
 "use client"

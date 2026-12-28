@@ -17,13 +17,13 @@ yarn add -D @types/ws
 
 For online-only apps, that's it — `rxdb` and `@nozbe/watermelondb` are both **optional peer dependencies**. Skip them entirely if you don't need offline mode.
 
-If you plan to use offline mode, install one backend:
+The offline backends are **deprecated** (`mogobase://guide/offline-backends`): don't set up offline mode or sync in a new app unless its owner asks for it, knowing that. An app that uses either installs one backend:
 
 ```bash
-# RxDB backend (Dexie/IndexedDB) — default choice
+# RxDB backend (Dexie/IndexedDB)
 yarn add rxdb
 
-# OR WatermelonDB backend (LokiJS) — pick this for React Native or large local datasets
+# OR WatermelonDB backend (LokiJS)
 yarn add @nozbe/watermelondb
 ```
 
@@ -89,7 +89,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
 }
 ```
 
-**With offline mode** — import a backend singleton and pass it as `clientDB`:
+**With offline mode** (deprecated backends) — import a backend singleton and pass it as `clientDB`:
 
 ```tsx
 "use client"

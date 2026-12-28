@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Deprecated
+
+- **The browser's local stores, RxDB (`mogobase/client-db`) and WatermelonDB (`mogobase/client-db/watermelon`)**, and with them offline mode and local-first sync in the browser. They keep working in 4.x, no code has to change now, and no date is set for the removal. Guide: `mogobase://guide/offline-backends`.
+
 ## 4.5.0
 
 ### Added

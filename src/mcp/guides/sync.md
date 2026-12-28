@@ -8,7 +8,7 @@ Mogobase has three runtime modes:
 | `online={false}` + `clientDB`                    | clientDB (RxDB or Watermelon)   | none                          |
 | `online={true}` + `sync={true}` + `clientDB`     | clientDB                        | continuous background sync    |
 
-This guide covers the third mode.
+This guide covers the third mode. The stores it runs on in the browser, RxDB and WatermelonDB, are **deprecated**: existing apps keep working, but don't add sync to a new one (`mogobase://guide/offline-backends`).
 
 ## Enabling sync (client)
 

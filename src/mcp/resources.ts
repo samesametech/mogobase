@@ -12,7 +12,7 @@ const GUIDES: Guide[] = [
   { slug: "models", title: "Models & Schemas", description: "defineModel, zod schemas, indexes, ObjectId, DataLoader, buildFilters." },
   { slug: "hooks", title: "React Hooks", description: "useQuery, useMutation, usePaginatedQuery — usage, transport model, sockets and reconnects (one per tab with sharedSocket)." },
   { slug: "provider", title: "MogobaseProvider", description: "Wrapping the app, online/offline flag, handlers loader, boot sequence, signing in and out (session, sharedSocket)." },
-  { slug: "offline-backends", title: "Offline Backends", description: "RxDB vs WatermelonDB — when to pick each, caveats, interface." },
+  { slug: "offline-backends", title: "Offline Backends", description: "RxDB and WatermelonDB (both deprecated) — what that means for an app, differences, caveats, interface." },
   { slug: "sync", title: "Sync Mode (Local-First)", description: "Enabling sync, wire protocol, updatedAt semantics, conflict resolution, limitations." },
   { slug: "troubleshooting", title: "Troubleshooting", description: "Common errors: WS not connecting, handlers not registering, offline gotchas." },
   { slug: "scaling", title: "Scaling and Performance", description: "Shared change-stream hub, refetch debounce, backpressure, capacity ceilings." },

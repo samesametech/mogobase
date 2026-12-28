@@ -162,8 +162,8 @@ export { default as usePaginatedQuery } from "./usePaginatedQuery"
     "Set MONGO_URI / MONGO_DB in .env.local",
     `Import hooks from your local copy: import { useQuery, useMutation, usePaginatedQuery } from "@/hooks"`,
     `Online-only: wrap app in <MogobaseProvider online={true} handlers={() => import("@/mogobase")}> from "mogobase/provider" — no offline backend install needed`,
-    `Offline mode: install rxdb (or @nozbe/watermelondb), then import the singleton (e.g. import RxClientDB from "mogobase/client-db") and pass it as <MogobaseProvider online={isOnline} clientDB={RxClientDB} handlers={() => import("@/mogobase")}>`,
-    `Sync mode (local-first + auto-sync online): pass <MogobaseProvider online={true} sync={true} clientDB={RxClientDB} handlers={...}>. Memoize syncOptions or define at module scope — it's part of the boot effect's dep array.`,
+    `Offline mode (both stores are deprecated, so not for a new app: mogobase://guide/offline-backends): install rxdb (or @nozbe/watermelondb), then import the singleton (e.g. import RxClientDB from "mogobase/client-db") and pass it as <MogobaseProvider online={isOnline} clientDB={RxClientDB} handlers={() => import("@/mogobase")}>`,
+    `Sync mode (local-first + auto-sync online, on the same deprecated stores): pass <MogobaseProvider online={true} sync={true} clientDB={RxClientDB} handlers={...}>. Memoize syncOptions or define at module scope — it's part of the boot effect's dep array.`,
   ]
 
   log("")

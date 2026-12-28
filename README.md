@@ -6,7 +6,7 @@
 
 A lightweight backend for Next.js apps on MongoDB: typed query and mutation handlers, live queries over WebSockets, and opt-in offline mode and local-first sync.
 
-You write handlers once, with plain MongoDB driver calls. On the server they run against MongoDB and re-run when the collections they watch change. With offline mode on, the same handlers run in the browser against a local RxDB or WatermelonDB store.
+You write handlers once, with plain MongoDB driver calls. On the server they run against MongoDB and re-run when the collections they watch change. With offline mode on, the same handlers run in the browser against a local store. The two stores for that, RxDB and WatermelonDB, are [deprecated](#rxdb-and-watermelondb-are-deprecated).
 
 ## Contents
 
@@ -32,8 +32,8 @@ You write handlers once, with plain MongoDB driver calls. On the server they run
 
 - **Typed handlers.** `query()` and `mutation()` validate their arguments with zod. Set `dbValidation: true` on a model to also check every write against its schema.
 - **Live queries.** `useQuery` and `usePaginatedQuery` re-run their handler when a collection it watches (`ctx.watch`) changes. A paginated query re-reads the pages already loaded, so the list keeps its place.
-- **Offline mode (opt-in).** The same handlers run in the browser against RxDB (IndexedDB) or WatermelonDB (LokiJS). Both are optional peer dependencies: an online-only app installs neither.
-- **Local-first sync (opt-in).** Reads and writes go to the local store while a background engine replicates it with MongoDB over `/ws`. Writes made offline are pushed when the connection is back.
+- **Offline mode (opt-in, on [deprecated](#rxdb-and-watermelondb-are-deprecated) stores).** The same handlers run in the browser against RxDB (IndexedDB) or WatermelonDB (LokiJS). Both are optional peer dependencies: an online-only app installs neither.
+- **Local-first sync (opt-in, on the same deprecated stores).** Reads and writes go to the local store while a background engine replicates it with MongoDB over `/ws`. Writes made offline are pushed when the connection is back.
 - **Sync security.** Only models declared `sync: true` can sync. A `SyncPolicy` decides every pull, push and stream, and sync is refused without one. `clientFields` keeps server-only fields off the client, timestamps are the server's, and a push carries at most 500 rows.
 - **Native apps (trial).** `mogobase generate` writes a typed Swift or Kotlin client from your models: the app reads and writes its own SQLite, live, and PowerSync syncs it with MongoDB. See the [native guide](src/mcp/guides/native.md).
 - **One server.** A custom Next.js `server.ts` serves your app and the mogobase WebSocket.
@@ -57,7 +57,7 @@ npx mogobase install
 
 `@types/ws` is needed because mogobase's server types refer to `ws`. With yarn or pnpm, use `yarn add` / `pnpm add`.
 
-For offline mode or sync, also install one local store:
+An app that uses offline mode or sync also installs one local store (both are [deprecated](#rxdb-and-watermelondb-are-deprecated)):
 
 ```bash
 npm install rxdb                  # RxDB on IndexedDB (Dexie)
@@ -223,6 +223,14 @@ The provider's `online` and `sync` props pick where the hooks read and write. Yo
 | Local-first sync | `online sync` | `clientDB`, replicated with MongoDB in the background | `clientDB`, `handlers`, `dbName`, server-side sync setup |
 
 `clientDB` is the store you import, `mogobase/client-db` (RxDB) or `mogobase/client-db/watermelon` (WatermelonDB); only the one you import ends up in your bundle. `handlers` loads your `./mogobase` folder in the browser. The provider throws a clear error if a mode needs `clientDB` and none was given.
+
+### RxDB and WatermelonDB are deprecated
+
+Both local stores are deprecated: `mogobase/client-db` (RxDB) and `mogobase/client-db/watermelon` (WatermelonDB). In the browser, offline mode and local-first sync run on one of them, so don't start new work on either mode.
+
+- **Existing apps keep working.** Nothing is removed in 4.x, and no code has to change now. No date is set for the removal.
+- **Native apps** (Swift, Kotlin) use PowerSync over their own SQLite instead: see the [native guide](src/mcp/guides/native.md) (trial).
+- **In the browser** mogobase has no replacement for them yet: use online mode, which needs neither.
 
 ### Online and offline
 
@@ -478,8 +486,8 @@ Known limits:
 | `mogobase/server/powersync` | server only | `createPowerSyncHandler`, for native apps over PowerSync (trial) |
 | `mogobase/relay` | server only | `attachMogobaseRelay`, for an app that passes live queries to another. Needs no MongoDB. |
 | `mogobase/db` | server only | The `DB` singleton, `Id`, `buildFilters`, `DataLoaderGenerate` |
-| `mogobase/client-db` | client only | The RxDB store, to pass as `clientDB`. Needs `rxdb`. |
-| `mogobase/client-db/watermelon` | client only | The WatermelonDB store, to pass as `clientDB`. Needs `@nozbe/watermelondb`. |
+| `mogobase/client-db` | client only | Deprecated. The RxDB store, to pass as `clientDB`. Needs `rxdb`. |
+| `mogobase/client-db/watermelon` | client only | Deprecated. The WatermelonDB store, to pass as `clientDB`. Needs `@nozbe/watermelondb`. |
 | `mogobase/sync-types` | isomorphic | Sync wire types: `SyncDoc`, `SyncOptions`, `SyncHandle` |
 
 Prefer `mogobase/runtime` for anything that may run in the browser.
@@ -541,7 +549,7 @@ The guides below are served as resources at `mogobase://guide/<name>`.
 | [models](src/mcp/guides/models.md) | `defineModel`, schemas, indexes, `ObjectId`, `DataLoader`, `buildFilters`, time-series |
 | [hooks](src/mcp/guides/hooks.md) | `useQuery`, `useMutation`, `usePaginatedQuery`, sockets and reconnects |
 | [provider](src/mcp/guides/provider.md) | `MogobaseProvider`: modes, the handlers loader, signing in and out |
-| [offline-backends](src/mcp/guides/offline-backends.md) | RxDB or WatermelonDB: when to pick which |
+| [offline-backends](src/mcp/guides/offline-backends.md) | The RxDB and WatermelonDB stores (deprecated) and how they differ |
 | [sync](src/mcp/guides/sync.md) | Local-first sync: setup, security model, conflicts, limits |
 | [remote](src/mcp/guides/remote.md) | Live queries another app owns: `authorize` and the relay |
 | [native](src/mcp/guides/native.md) | Swift and Kotlin apps over PowerSync, with `mogobase generate` (trial) |
